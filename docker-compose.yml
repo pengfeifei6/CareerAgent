@@ -20,6 +20,13 @@ x-research-runtime: &research-runtime
   MCP_WEB_TIMEOUT_SECONDS: ${MCP_WEB_TIMEOUT_SECONDS:-15}
   OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-}
 
+x-langfuse: &langfuse
+  LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+  LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+  LANGFUSE_PROJECT_ID: ${LANGFUSE_PROJECT_ID:-}
+  LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+  LANGFUSE_SCORES_ENABLED: ${LANGFUSE_SCORES_ENABLED:-true}
+
 services:
   mcp-web:
     build: ./backend
@@ -34,6 +41,7 @@ services:
 
   postgres:
     image: pgvector/pgvector:0.8.7-pg16
+    command: ["postgres", "-c", "jit=off"]
     environment:
       POSTGRES_DB: careeragent
       POSTGRES_USER: careeragent
@@ -86,7 +94,7 @@ services:
     build: ./backend
     command: ["python", "-m", "app.research_runtime", "worker"]
     environment:
-      <<: *research-runtime
+      <<: [*research-runtime, *langfuse]
       RESEARCH_WORKER_CONCURRENCY: ${RESEARCH_WORKER_CONCURRENCY:-4}
       RESEARCH_CHECK_STEP_SECONDS: ${RESEARCH_CHECK_STEP_SECONDS:-1}
       RESEARCH_MAX_MODEL_TOKENS: ${RESEARCH_MAX_MODEL_TOKENS:-24000}
@@ -115,8 +123,9 @@ services:
     build: ./backend
     command: ["python", "-m", "app.research_runtime", "scheduler"]
     environment:
-      <<: *research-runtime
+      <<: [*research-runtime, *langfuse]
       RESEARCH_SCHEDULER_INTERVAL_SECONDS: ${RESEARCH_SCHEDULER_INTERVAL_SECONDS:-2}
+      RESEARCH_DISPATCH_INTERVAL_SECONDS: ${RESEARCH_DISPATCH_INTERVAL_SECONDS:-0.5}
       JOB_FEED_FILE: ${JOB_FEED_FILE:-}
       OBJECT_STORAGE_ENDPOINT: http://object-storage:8333
       OBJECT_STORAGE_BUCKET: ${OBJECT_STORAGE_BUCKET:-careeragent-private}
@@ -155,7 +164,7 @@ services:
   api:
     build: ./backend
     environment:
-      <<: *research-runtime
+      <<: [*research-runtime, *langfuse]
       API_HOST: 0.0.0.0
       API_PORT: "8000"
       AUTH_SESSION_HOURS: ${AUTH_SESSION_HOURS:-168}

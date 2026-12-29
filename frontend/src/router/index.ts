@@ -5,7 +5,7 @@ import JobsPage from '../pages/JobsPage.vue'
 import ProfilePage from '../pages/ProfilePage.vue'
 import ResearchPage from '../pages/ResearchPage.vue'
 import WorkspacePage from '../pages/WorkspacePage.vue'
-import { account, restoreAccount } from '../stores/session'
+import { restoreAccount } from '../stores/session'
 import { webBase } from '../deployment'
 
 export const workspacePages = [
@@ -87,9 +87,8 @@ export function createAppRouter(history: RouterHistory = createWebHistory(webBas
     scrollBehavior: (to, _from, savedPosition) => savedPosition || (to.hash === '#feedback' ? { el: '#feedback' } : { top: 0 }),
   })
   router.beforeEach(async to => {
-    if (!to.meta.requiresAuth) return
-    await restoreAccount(true)
-    if (!account.value) return { path: '/login', query: { next: to.fullPath } }
+    // AppShell renders a login prompt before mounting any private page.
+    await restoreAccount(Boolean(to.meta.requiresAuth))
   })
   router.afterEach(to => {
     document.title = to.meta.title ? to.meta.title + ' · CareerAgent' : 'CareerAgent'

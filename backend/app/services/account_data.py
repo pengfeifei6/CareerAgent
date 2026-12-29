@@ -29,6 +29,7 @@ OWNED = (
     resumes.JobMatchResult,
     research.ResearchRun,
     research.ResearchReport,
+    research.JobChatSession,
     learning.SkillFeedback,
     learning.LearningProgress,
     learning.LearningPlan,
@@ -102,6 +103,12 @@ def export(db: Session, owner: UUID) -> AccountExport:
             research.ReportClaim.report_id,
             research.ResearchReport,
             research.ResearchReport.user_id,
+        ),
+        (
+            research.JobChatMessage,
+            research.JobChatMessage.session_id,
+            research.JobChatSession,
+            research.JobChatSession.user_id,
         ),
         (
             actions.ApplicationEvent,

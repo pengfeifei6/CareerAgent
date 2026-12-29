@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import type { ResearchEvent, ResearchRun, ResearchStage } from '../api/research'
 import { formatJobDate } from './jobPresentation'
 
-const props = defineProps<{ events: ResearchEvent[]; run?: ResearchRun }>()
+const props = defineProps<{ events: ResearchEvent[]; run?: ResearchRun; collaborationMode?: string }>()
 const steps = [
   { id: 'queue', label: '异步入队', technical: 'API · Scheduler · Worker', input: '研究范围与会话权限', output: '持久任务编号和队列投递' },
   { id: 'context', label: '授权与上下文', technical: 'ContextAssembler', input: '指定岗位、企业和本次档案授权', output: '可用数据范围、查询条件' },
@@ -25,6 +25,11 @@ function state(id: ResearchStage) {
   if (id === 'report' && props.run?.status === 'succeeded') return 'done'
   const latest = new Map(history.map(event => [event.task_id, event.type]))
   const values = [...latest.values()]
+  if (id === 'analysis' && props.run?.status === 'succeeded' && (
+    props.collaborationMode === 'fallback' ||
+    (values.includes('task_completed') && values.some(value =>
+      value === 'task_started' || value === 'task_failed' || value === 'task_cancelled'))
+  )) return 'degraded'
   if (values.some(value => value === 'task_failed' || value === 'task_cancelled')) return 'paused'
   if (values.some(value => value === 'task_started' || value === 'run_queued')) {
     return props.run?.finished_at ? 'paused' : 'running'
@@ -32,7 +37,7 @@ function state(id: ResearchStage) {
   if (values.includes('task_completed')) return id === 'report' && props.run?.status !== 'running' ? 'paused' : 'done'
   return 'waiting'
 }
-const labels = { done: '已完成', paused: '已中止', running: '进行中', waiting: '待执行' }
+const labels = { done: '已完成', degraded: '降级完成', paused: '已中止', running: '进行中', waiting: '待执行' }
 </script>
 
 <template>
@@ -70,6 +75,7 @@ const labels = { done: '已完成', paused: '已中止', running: '进行中', w
 .route-node span:first-child { font-weight: 600; }
 .route-node small, .route-status, .route-detail time { color: var(--secondary); font-size: 11px; }
 .route-node[data-state='done'] .route-status { color: #136d47; }
+.route-node[data-state='degraded'] .route-status { color: #9a6200; }
 .route-node[data-state='paused'] .route-status { color: var(--danger); }
 .route-detail { padding: 0 14px 12px; font-size: 13px; }
 .route-detail dl { display: flex; flex-wrap: wrap; gap: 12px; }

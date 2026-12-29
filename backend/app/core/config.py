@@ -1,3 +1,4 @@
+import re
 from decimal import Decimal
 from ipaddress import IPv4Address, IPv4Network, IPv6Address
 from pathlib import Path
@@ -53,6 +54,7 @@ class Settings(BaseSettings):
     research_max_attempts: int = Field(default=3, ge=1, le=8)
     research_worker_concurrency: int = Field(default=4, ge=1, le=32)
     research_scheduler_interval_seconds: float = Field(default=2, ge=0.1, le=30)
+    research_dispatch_interval_seconds: float = Field(default=0.5, ge=0.1, le=30)
     research_check_step_seconds: float = Field(default=1, ge=0, le=60)
     research_max_model_tokens: int = Field(default=24_000, ge=1000, le=1_000_000)
     research_max_sample: int = Field(default=20, ge=2, le=50)
@@ -82,6 +84,33 @@ class Settings(BaseSettings):
     resume_model_timeout_seconds: float = Field(default=30, ge=1, le=120)
     llm_max_attempts: int = Field(default=2, ge=1, le=3)
     otel_exporter_otlp_traces_endpoint: str | None = None
+    langfuse_enabled: bool = False
+    langfuse_base_url: str = ""
+    langfuse_project_id: str = ""
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_scores_enabled: bool = True
+
+    @model_validator(mode="after")
+    def validate_langfuse(self) -> Self:
+        if not self.langfuse_enabled:
+            return self
+        url = urlsplit(self.langfuse_base_url)
+        local = url.hostname in {"localhost", "127.0.0.1", "::1"}
+        if (
+            not url.hostname
+            or url.username is not None
+            or url.port == 0
+            or url.path not in {"", "/"}
+            or url.query
+            or url.fragment
+            or not re.fullmatch(r"[A-Za-z0-9:./\[\]-]+", self.langfuse_base_url)
+            or (url.scheme != "https" and not (local and url.scheme == "http"))
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", self.langfuse_project_id)
+            or not self.langfuse_secret_key
+            or not re.fullmatch(r"[!-~]{1,512}", self.langfuse_secret_key.get_secret_value())
+        ):
+            raise ValueError("Set a trusted Langfuse HTTPS origin, project ID and secret key")
+        return self
 
     @field_validator("llm_input_usd_per_million", "llm_output_usd_per_million", mode="before")
     @classmethod

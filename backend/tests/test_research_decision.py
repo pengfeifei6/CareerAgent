@@ -308,3 +308,53 @@ def test_synthesis_timeout_reaches_http_transport_without_changing_client():
             assert result[0] == 200 and client.timeout.read == 0.1
 
     asyncio.run(check())
+
+
+def test_large_synthesis_fits_actual_remaining_budget_without_dropping_local_sources(sample):
+    from decimal import Decimal
+
+    from app.agent_engine.research_graph import fit_synthesis_context
+    from app.agent_engine.research_synthesis import SYNTHESIS_SYSTEM
+    from app.core.config import Settings
+    from app.integrations.llm_gateway import reservation_prompt_tokens, structured_body
+    from app.services.model_budget import cost
+
+    body, _, _ = sample
+    source, evidence = body.sources[0], body.evidence[0]
+    body.sources = []
+    body.evidence = []
+    for _ in range(20):
+        job_id, snapshot_id = uuid4(), uuid4()
+        body.sources.append(
+            source.model_copy(update={"job_id": job_id, "snapshot_id": snapshot_id})
+        )
+        for _ in range(3):
+            body.evidence.append(
+                evidence.model_copy(
+                    update={
+                        "id": uuid4(),
+                        "job_id": job_id,
+                        "snapshot_id": snapshot_id,
+                        "excerpt": "熟悉服务端系统、缓存和关系数据库。" * 16,
+                    }
+                )
+            )
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        llm_api_base_url="https://api.deepseek.com",
+        llm_model_id="fixture",
+        llm_input_usd_per_million=2,
+        llm_output_usd_per_million=8,
+    )
+    question = "比较岗位准备要求"
+    full = synthesis_context(body, question)
+    encoded = structured_body(settings, SYNTHESIS_SYSTEM, full, ResearchNarrative, 1600)
+    assert reservation_prompt_tokens(encoded) + 1600 > 9398
+    fitted, maximum = fit_synthesis_context(settings, body, question, 9398, Decimal("0.16"))
+    encoded = structured_body(settings, SYNTHESIS_SYSTEM, fitted, ResearchNarrative, maximum)
+    reserved = reservation_prompt_tokens(encoded)
+    assert reserved + maximum <= 9398
+    assert cost(settings, reserved, maximum) <= Decimal("0.16")
+    assert 0 < len(json.loads(fitted)["jobs"]) <= len(json.loads(full)["jobs"])
+    assert len(body.sources) == 20 and len(body.evidence) == 60

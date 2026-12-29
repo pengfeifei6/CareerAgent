@@ -50,6 +50,7 @@ def parse_with_ai(
             request.state.request_id,
             None,
             resume_id=resume_id,
+            traceparent=request.state.traceparent,
         ),
     )
 

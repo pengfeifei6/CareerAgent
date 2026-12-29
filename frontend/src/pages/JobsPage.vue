@@ -65,7 +65,7 @@ const items = computed(() => results.value?.items ?? [])
 const employerOptions = computed(() => availableEmployers(results.value?.company_facets ?? []))
 const detailsVisible = computed(() => !!selectedId.value)
 const splitView = computed(() => view.value === 'recommended' && detailsVisible.value)
-const loginDestination = { path: '/login', query: { next: '/jobs' } }
+const loginDestination = computed(() => ({ path: '/login', query: { next: route.fullPath } }))
 let listRequest: AbortController | undefined
 let detailRequest: AbortController | undefined
 let savedRequest: AbortController | undefined
@@ -218,15 +218,17 @@ function toggleCollectedJobs() {
   void loadJobs()
 }
 
-async function loadJobs(page = 1, imported?: JobDetailData) {
+async function loadJobs(page = 1, imported?: JobDetailData, keepPrevious = true) {
   listRequest?.abort()
   const controller = new AbortController()
   listRequest = controller
   requestedPage.value = page
   loading.value = true
   listError.value = false
-  results.value = undefined
-  clearDetail()
+  if (!keepPrevious || !results.value) {
+    results.value = undefined
+    clearDetail()
+  }
   if (imported) {
     selectedId.value = imported.id
     detail.value = imported
@@ -238,8 +240,13 @@ async function loadJobs(page = 1, imported?: JobDetailData) {
     results.value = value
     if (!imported && linkedJob.value) void selectJob(linkedJob.value)
     else if (!imported && view.value === 'recommended' && value.items[0]) void selectJob(value.items[0].id)
+    else if (!imported) clearDetail()
   } catch {
-    if (!controller.signal.aborted) listError.value = true
+    if (!controller.signal.aborted) {
+      results.value = undefined
+      clearDetail()
+      listError.value = true
+    }
   } finally {
     if (!controller.signal.aborted) loading.value = false
   }
@@ -266,7 +273,7 @@ function resetFilters() {
 function setView(next: JobView) {
   if (view.value === next) return
   view.value = next
-  void loadJobs()
+  void loadJobs(1, undefined, false)
 }
 
 function browserJobLabel(job: JobSummary) {
@@ -602,8 +609,8 @@ onUnmounted(() => {
     <p v-if="bookmarkError" class="job-notice" role="alert">{{ bookmarkError }}</p>
 
     <div class="jobs-workspace" :class="{ 'split-view': splitView }">
-      <section ref="resultRegion" class="job-results" :aria-label="view === 'recommended' ? '推荐结果' : '全部结果'" tabindex="-1">
-        <div v-if="loading" class="console-panel jobs-state" role="status">正在加载岗位…</div>
+      <section ref="resultRegion" class="job-results" :aria-label="view === 'recommended' ? '推荐结果' : '全部结果'" :aria-busy="loading" tabindex="-1">
+        <div v-if="loading && !results" class="console-panel jobs-state" role="status">正在加载岗位…</div>
         <div v-else-if="listError" class="console-panel jobs-state" role="alert">
           <p>岗位加载失败，请重试。</p>
           <button type="button" class="job-control" @click="loadJobs(requestedPage)">重试加载岗位</button>
@@ -614,7 +621,9 @@ onUnmounted(() => {
           <button v-else type="button" class="job-link" @click="loadJobs()">刷新岗位</button>
         </div>
 
-        <div v-else-if="view === 'recommended'" class="console-panel recommended-list">
+        <template v-else>
+        <div v-if="loading" class="detail-loading" role="status">正在加载岗位…</div>
+        <div v-if="view === 'recommended'" class="console-panel recommended-list" :inert="loading" :class="{ 'detail-pending': loading }">
           <ul>
             <li v-for="item in items" :key="item.id" class="recommended-row">
               <button
@@ -641,7 +650,7 @@ onUnmounted(() => {
           </ul>
         </div>
 
-        <div v-else class="console-panel all-list">
+        <div v-else class="console-panel all-list" :inert="loading" :class="{ 'detail-pending': loading }">
           <div v-if="account?.role === 'admin'" class="verification-tools">
             <label><input type="checkbox" :checked="items.length > 0 && items.every(item => checkedJobs.includes(item.id))"
               @change="checkedJobs = ($event.target as HTMLInputElement).checked ? items.map(item => item.id) : []" /> 全选本页</label>
@@ -684,14 +693,15 @@ onUnmounted(() => {
             </li>
           </ul>
         </div>
+        </template>
 
         <div v-if="results && pages > 1" class="job-pagination" aria-label="岗位分页">
-          <button type="button" class="job-control" :disabled="results.page <= 1" @click="changePage(results.page - 1)">
+          <button type="button" class="job-control" :disabled="loading || results.page <= 1" @click="changePage(results.page - 1)">
             <ChevronLeft :size="14" aria-hidden="true" /> 上一页
           </button>
           <span>第 {{ results.page }} / {{ pages }} 页</span>
-          <label v-if="view === 'all'" class="page-jump">跳至 <input type="number" min="1" :max="pages" :value="results.page" aria-label="跳转页码" @change="changePage(Math.max(1, Math.min(pages, Number(($event.target as HTMLInputElement).value) || 1)))" /> 页</label>
-          <button type="button" class="job-control" :disabled="results.page >= pages" @click="changePage(results.page + 1)">
+          <label v-if="view === 'all'" class="page-jump">跳至 <input type="number" min="1" :max="pages" :value="results.page" :disabled="loading" aria-label="跳转页码" @change="changePage(Math.max(1, Math.min(pages, Number(($event.target as HTMLInputElement).value) || 1)))" /> 页</label>
+          <button type="button" class="job-control" :disabled="loading || results.page >= pages" @click="changePage(results.page + 1)">
             下一页 <ChevronRight :size="14" aria-hidden="true" />
           </button>
         </div>
@@ -840,7 +850,7 @@ textarea { resize: vertical; }
 .recommendation-footer strong { font-size: 15px; margin-left: 4px; }
 .recommendation-footer small { font-size: 10px; color: #8c9ab0; }
 .recommendation-footer > span:last-child { display: flex; align-items: center; }
-.job-detail-region { position: relative; }
+.job-results, .job-detail-region { position: relative; }
 .detail-loading { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); z-index: 1; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--brand); white-space: nowrap; box-shadow: 0 2px 8px #172b4d12; }
 .detail-pending { opacity: .5; }
 .job-detail-region :deep(.detail-body) { padding: 18px; }

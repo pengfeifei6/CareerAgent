@@ -7,6 +7,12 @@ export type ResearchReport = components['schemas']['ResearchReportDocument']
 export type ResearchSource = components['schemas']['ResearchSource']
 export type ResearchEvidence = components['schemas']['ResearchEvidence']
 export type QuickAnswer = components['schemas']['QuickAnswer']
+export type JobChatThread = components['schemas']['JobChatThread']
+export type JobChatHistory = components['schemas']['JobChatHistory']
+export type JobChatLine = components['schemas']['JobChatLine']
+export type JobChatProfileSummary = components['schemas']['JobChatProfileSummary']
+export type JobChatCreate = components['schemas']['JobChatCreate']
+export type JobChatTurn = components['schemas']['JobChatTurn']
 export type ResearchStage = 'queue' | 'context' | 'plan' | 'discovery' | 'analysis' | 'observer' | 'report'
 export type ResearchEvent = {
   run_id: string
@@ -56,6 +62,13 @@ export function getResearchReport(runId: string) {
   return readApiData(api.GET('/api/v1/research/runs/{run_id}/report', { params: { path: { run_id: runId } } }))
 }
 
+export function rateReport(runId: string, csrf: string, helpful: boolean) {
+  return readApiData(api.PUT('/api/v1/research/runs/{run_id}/report/feedback', {
+    params: { path: { run_id: runId }, header: { 'X-CSRF-Token': csrf } },
+    body: { helpful },
+  }))
+}
+
 export function getResearchSources(runId: string) {
   return readApiData(api.GET('/api/v1/research/runs/{run_id}/sources', { params: { path: { run_id: runId } } }))
 }
@@ -63,5 +76,35 @@ export function getResearchSources(runId: string) {
 export function askJobQuestion(csrf: string, jobId: string, question: string) {
   return readApiData(api.POST('/api/v1/research/answer', {
     params: { header: { 'X-CSRF-Token': csrf } }, body: { job_id: jobId, question },
+  }))
+}
+
+export function listJobChats(jobId?: string) {
+  return readApiData(api.GET('/api/v1/research/chats', {
+    params: { query: jobId ? { job_id: jobId } : {} },
+  }))
+}
+
+export function createJobChat(csrf: string, body: JobChatCreate) {
+  return readApiData(api.POST('/api/v1/research/chats', {
+    params: { header: { 'X-CSRF-Token': csrf } }, body,
+  }))
+}
+
+export function getJobChat(sessionId: string, before?: number) {
+  return readApiData(api.GET('/api/v1/research/chats/{session_id}', {
+    params: { path: { session_id: sessionId }, query: before ? { before } : {} },
+  }))
+}
+
+export function sendJobChatTurn(sessionId: string, csrf: string, body: JobChatTurn) {
+  return readApiData(api.POST('/api/v1/research/chats/{session_id}/turns', {
+    params: { path: { session_id: sessionId }, header: { 'X-CSRF-Token': csrf } }, body,
+  }))
+}
+
+export function deleteJobChat(sessionId: string, csrf: string) {
+  return readApiData(api.DELETE('/api/v1/research/chats/{session_id}', {
+    params: { path: { session_id: sessionId }, header: { 'X-CSRF-Token': csrf } },
   }))
 }

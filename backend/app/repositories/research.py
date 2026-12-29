@@ -39,7 +39,9 @@ def recoverable(db: Session, now: datetime) -> list[ResearchRun]:
 def dispatchable(db: Session, now: datetime):
     return list(
         db.execute(
-            select(EnqueueOutbox, ResearchRun.request_id, ResearchRun.traceparent)
+            select(
+                EnqueueOutbox, ResearchRun.request_id, ResearchRun.traceparent, ResearchRun.workflow
+            )
             .join(ResearchRun, ResearchRun.id == EnqueueOutbox.aggregate_id)
             .where(
                 ResearchRun.status == "queued",

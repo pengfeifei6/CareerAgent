@@ -25,6 +25,13 @@ MODEL_KEYS = {
     "LLM_MAX_ATTEMPTS",
     "RESUME_MODEL_TIMEOUT_SECONDS",
 }
+LANGFUSE_KEYS = {
+    "LANGFUSE_ENABLED",
+    "LANGFUSE_BASE_URL",
+    "LANGFUSE_PROJECT_ID",
+    "LANGFUSE_SECRET_KEY",
+    "LANGFUSE_SCORES_ENABLED",
+}
 
 
 def run(*args, **kwargs):
@@ -57,6 +64,8 @@ def main():
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--web", type=Path, required=True)
     parser.add_argument("--model-config", type=Path)
+    parser.add_argument("--langfuse-config", type=Path)
+    parser.add_argument("--research-parallelism", type=int, choices=range(1, 5))
     args = parser.parse_args()
     if os.geteuid() != 0:
         raise SystemExit("Run as root")
@@ -97,6 +106,14 @@ def main():
             for key, value in updates.items():
                 assert isinstance(value, str) and "\n" not in value and "\r" not in value
                 current[key] = value
+        if args.langfuse_config:
+            updates = json.loads(args.langfuse_config.read_text())
+            assert set(updates) == LANGFUSE_KEYS
+            for key, value in updates.items():
+                assert isinstance(value, str) and "\n" not in value and "\r" not in value
+                current[key] = value
+        if args.research_parallelism is not None:
+            current["RESEARCH_TASK_PARALLELISM"] = str(args.research_parallelism)
         env = {**os.environ, **current, "PYTHONPATH": str(release / "backend")}
         python = str(ROOT / "venv/bin/python")
         run(
@@ -133,6 +150,8 @@ def main():
         finally:
             if args.model_config:
                 args.model_config.unlink(missing_ok=True)
+            if args.langfuse_config:
+                args.langfuse_config.unlink(missing_ok=True)
         print("release_ready", release)
         print("previous_release", previous)
 

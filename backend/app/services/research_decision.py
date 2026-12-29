@@ -443,13 +443,17 @@ def validate_narrative(
     body: ReportBody, narrative: ResearchNarrative, allowed_ids: set[UUID] | None = None
 ) -> None:
     known = allowed_ids if allowed_ids is not None else {e.id for e in body.evidence}
+    validate_citation_ids(narrative, known)
+
+
+def validate_citation_ids(narrative: ResearchNarrative, known: set[UUID]) -> None:
     if any(
         not set(note.evidence_ids) <= known for note in [narrative.answer, *narrative.tradeoffs]
     ):
         raise ResearchFailure("RESEARCH_SYNTHESIS_CITATION_INVALID")
 
 
-def synthesis_context(body: ReportBody, question: str) -> str:
+def synthesis_context(body: ReportBody, question: str, *, sample_budget: int = 8500) -> str:
     # No profile fields, matching conditions, resume excerpts or private skill proofs.
     selected = []
     budget = 0
@@ -466,8 +470,8 @@ def synthesis_context(body: ReportBody, question: str) -> str:
             "status": source.verification_status,
             "evidence": evidence,
         }
-        size = len(json.dumps(row, ensure_ascii=False).encode())
-        if budget + size > 8500:
+        size = len(json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode())
+        if budget + size > sample_budget:
             break
         selected.append(row)
         budget += size
@@ -490,4 +494,5 @@ def synthesis_context(body: ReportBody, question: str) -> str:
             "scope_note": "仅为所选JD样本；未提供个人档案，不得断言用户具备或缺少某项能力",
         },
         ensure_ascii=False,
+        separators=(",", ":"),
     )

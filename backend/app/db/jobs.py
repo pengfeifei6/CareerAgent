@@ -125,6 +125,26 @@ class Job(Entity, Base):
             postgresql_where=text("visibility='private'"),
         ),
         Index(
+            "ix_jobs_member_listed",
+            "last_verified_at",
+            "first_seen_at",
+            "id",
+            postgresql_where=text(
+                "shared_with_members AND member_shared_from_version IS NOT NULL "
+                "AND is_listed AND NOT moderation_hidden"
+            ),
+        ),
+        Index(
+            "ix_jobs_listed_salary",
+            "salary_currency",
+            "salary_period",
+            "salary_min",
+            "salary_max",
+            postgresql_where=text(
+                "is_listed AND current_snapshot_id IS NOT NULL AND salary_min > 0"
+            ),
+        ),
+        Index(
             "ix_jobs_search_trgm",
             "search_text",
             postgresql_using="gin",
@@ -220,6 +240,23 @@ class JobEvidence(Entity, Base):
             ondelete="CASCADE",
         ),
         Index("ix_job_evidence_snapshot_field", "snapshot_id", "field_name"),
+        Index(
+            "ix_job_evidence_hard_qualification",
+            "field_name",
+            "snapshot_id",
+            postgresql_where=text(
+                "field_name IN ('degree_requirement', 'graduation_year', 'min_experience_months') "
+                "AND review_status <> 'rejected' "
+                "AND source_excerpt !~* '优先|加分|preferred|nice.to.have|bonus|非必须|不限'"
+            ),
+        ),
+        Index(
+            "ix_job_evidence_multi_cohort",
+            "snapshot_id",
+            postgresql_where=text(
+                "field_name = 'requirements' AND source_excerpt ~ '[0-9]{4}.*[-至到、/,].*[0-9]{4}'"
+            ),
+        ),
     )
 
     job_id: Mapped[UUID]

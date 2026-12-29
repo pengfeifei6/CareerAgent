@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
+from test_langfuse import capture, spans  # noqa: F401
 from test_research_runtime import RUNS, payloads, run_async, runtime, state  # noqa: F401
 
 from app.agent_engine import checkpoints
@@ -55,12 +56,19 @@ def deliver(settings, factory, run_id):
     run_async(execute())
 
 
-def test_autonomous_team_publishes_grounded_messages_with_real_domain_tools(workflow, monkeypatch):
+def test_autonomous_team_publishes_grounded_messages_with_real_domain_tools(
+    workflow,
+    monkeypatch,
+    capture,  # noqa: F811
+):
     import json
     from decimal import Decimal
 
     from app.integrations import llm_gateway
 
+    tracer, requests = capture
+    monkeypatch.setattr("app.core.http.tracer", tracer)
+    monkeypatch.setattr("app.workers.runtime.tracer", tracer)
     settings, factory, client, headers, other, _, _ = workflow
     settings.llm_api_base_url = "https://model.example.test/v1"
     settings.llm_model_id = "test-tool-model"
@@ -153,12 +161,49 @@ def test_autonomous_team_publishes_grounded_messages_with_real_domain_tools(work
     report = client.get(accepted["status_url"] + "/report").json()["data"]
     assert report["agent_collaboration"]["mode"] == "autonomous"
     assert report["agent_collaboration"]["rounds"] == 3
+    observed = spans(requests)
+    assert len({s.trace_id for s, _ in observed}) == 1
+    assert {s.name for s, _ in observed} >= {
+        "http.request",
+        "research.run",
+        "research.task",
+        "research.agent",
+        "research.tool",
+        "research.model_call",
+    }
+    assert {
+        a["langfuse.observation.metadata.agent_role"]
+        for s, a in observed
+        if s.name == "research.agent"
+    } == {"supervisor", "discovery", "analysis", "matching", "observer"}
+    assert all(a["langfuse.trace.metadata.run_id"] == accepted["run_id"] for _, a in observed)
+    assert all(
+        "自主研究测试".encode() not in r.content and "研究岗位原文".encode() not in r.content
+        for r in requests
+    )
     assert report["model_id"] == "test-tool-model"
     known = {row["id"] for row in report["evidence"]}
     messages = report["agent_collaboration"]["messages"]
     assert messages and all(set(m["evidence_ids"]) <= known for m in messages)
     assert any(row["key"].startswith("team-") for row in report["findings"])
     assert other.get(accepted["status_url"] + "/report").status_code == 404
+
+    # Evaluate the local DAG on exactly the same pinned data and authorization scope.
+    requests.clear()
+    baseline = client.post(
+        RUNS,
+        headers=headers,
+        json={
+            "question": "研究岗位原文与技能证据",
+            "job_ids": [job["id"]],
+            "include_profile": True,
+        },
+    ).json()["data"]
+    deliver(settings, factory, baseline["run_id"])
+    local = client.get(baseline["status_url"] + "/report").json()["data"]
+    assert {row["id"] for row in local["evidence"]} == known
+    assert not any(s.name == "research.model_call" for s, _ in spans(requests))
+    assert any(a.get("langfuse.observation.metadata.mode") == "local" for _, a in spans(requests))
 
 
 def test_plan_validates_cycles_scope_and_tool_allowlist():
@@ -312,7 +357,7 @@ def test_model_timeout_and_limited_search_followup(workflow, monkeypatch):
     assert report["model_id"] is None
 
 
-@pytest.mark.parametrize("mode", ["model", "timeout", "bad_citation", "old_consent"])
+@pytest.mark.parametrize("mode", ["model", "timeout", "bad_citation", "old_consent", "budget"])
 def test_synthesis_requires_new_consent_and_falls_back_safely(workflow, monkeypatch, mode):
     import json
 
@@ -354,9 +399,18 @@ def test_synthesis_requires_new_consent_and_falls_back_safely(workflow, monkeypa
     if mode == "old_consent":
         with factory.begin() as db:
             db.get(ResearchRun, UUID(accepted["run_id"])).graph_version = "career-research-v1"
+    from decimal import Decimal
+
     configured = settings.model_copy(
-        update={"llm_api_base_url": "http://127.0.0.1:1/v1", "llm_model_id": "fixture"}
+        update={
+            "llm_api_base_url": "http://127.0.0.1:1/v1",
+            "llm_model_id": "fixture",
+            "llm_input_usd_per_million": Decimal("2"),
+            "llm_output_usd_per_million": Decimal("8"),
+        }
     )
+    if mode == "budget":
+        configured.research_max_model_tokens = 1000
     deliver(configured, factory, accepted["run_id"])
     result = client.get(accepted["status_url"] + "/report")
     assert result.status_code == 200, (result.text, state(client, accepted["run_id"]))
@@ -366,7 +420,10 @@ def test_synthesis_requires_new_consent_and_falls_back_safely(workflow, monkeypa
     expected = "local" if mode == "old_consent" else "model" if mode == "model" else "fallback"
     assert decision["synthesis_mode"] == expected
     assert bool(decision["narrative"]) == (mode == "model")
-    assert ("synthesis" in called) == (mode != "old_consent")
+    assert ("synthesis" in called) == (mode not in {"old_consent", "budget"})
+    if mode == "budget":
+        assert state(client, accepted["run_id"])["status"] == "succeeded"
+        assert any("模型预算不足" in note for note in report["limitations"])
 
 
 @pytest.mark.parametrize("budget", [False, True])
@@ -443,3 +500,72 @@ def test_recover_research_after_durable_discovery_without_repeating_tools(workfl
         )
         == 1
     )
+
+
+def test_private_report_feedback_is_owned_and_idempotent(workflow, monkeypatch, capture):  # noqa: F811
+    tracer, requests = capture
+    monkeypatch.setattr("app.core.http.tracer", tracer)
+    settings, factory, client, headers, other, other_headers, _ = workflow
+    job = create_job(client, headers, "反馈样例")
+    run = client.post(
+        RUNS,
+        headers=headers,
+        json={"kind": "research", "question": "分析岗位技能要求", "job_ids": [job["id"]]},
+    ).json()["data"]
+    path = run["status_url"] + "/report"
+    vote = path + "/feedback"
+    payload = {"helpful": False}
+    assert client.put(vote, json=payload, headers=headers).status_code == 404
+    deliver(settings, factory, run["run_id"])
+    assert client.get(path).json()["data"]["helpful"] is None
+    assert other.put(vote, headers=other_headers, json=payload).status_code == 404
+    assert client.put(vote, json=payload).status_code == 403
+    assert (
+        client.put(vote, json={**payload, "trace_id": "untrusted"}, headers=headers).status_code
+        == 422
+    )
+    for _ in range(2):
+        assert client.put(vote, json=payload, headers=headers).json()["data"] == payload
+    assert client.get(path).json()["data"]["helpful"] is False
+    assert sum(s.name == "research.feedback" for s, _ in spans(requests)) == 1
+    assert client.put(vote, json={"helpful": True}, headers=headers).status_code == 409
+
+
+def test_team_budget_leaves_synthesis_headroom(workflow):
+    from decimal import Decimal
+
+    from app.api.research_contracts import ResearchRequest
+    from app.domain.research import ModelReservationDenied
+    from app.services import model_budget
+
+    settings, factory, _, _, _, _, owner = workflow
+    settings.llm_model_id = "fixture"
+    settings.llm_input_usd_per_million = Decimal("2")
+    settings.llm_output_usd_per_million = Decimal("8")
+    with factory() as db:
+        run = research.create(
+            db,
+            settings,
+            owner,
+            "budget-headroom",
+            None,
+            parameters=ResearchRequest(
+                question="检查报告预算", allow_external_model=True, allow_model_synthesis=True
+            ),
+        )
+    with factory() as db:
+        claim = research.claim_run(db, settings, run.run_id, 1, "budget-worker")
+    with factory() as db:
+        identifier = model_budget.reserve(
+            db, settings, claim, "tm_first", "headroom-first", 14000, 1600
+        )
+    with factory() as db:
+        assert not model_budget.settle(db, settings, identifier, "completed", (13404, 1198))
+    with factory() as db:
+        with pytest.raises(ModelReservationDenied):
+            model_budget.reserve(db, settings, claim, "tm_next", "headroom-next", 4500, 500)
+    with factory() as db:
+        remaining, _ = model_budget.remaining(db, settings, claim)
+        assert remaining == 9398
+    with factory() as db:
+        assert model_budget.reserve(db, settings, claim, "synthesis", "headroom-report", 7500, 1600)

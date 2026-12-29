@@ -5,6 +5,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { signOut } from '../api/account'
 import { ApiError } from '../api/client'
 import ServiceStatus from '../components/ServiceStatus.vue'
+import LoginPrompt from '../components/LoginPrompt.vue'
 import { workspacePages } from '../router'
 import { account, restoreAccount, setAccount } from '../stores/session'
 
@@ -50,12 +51,6 @@ async function logout() {
   await router.replace('/jobs')
   setAccount(null)
 }
-
-watch(() => account.value?.id, id => {
-  if (!id && route.meta.requiresAuth) {
-    void router.replace({ path: '/login', query: { next: route.fullPath } })
-  }
-})
 
 watch(() => route.fullPath, async () => {
   if (menuOpen.value) {
@@ -119,13 +114,14 @@ function closeMenu() {
           </RouterLink>
           <button type="button" :disabled="signingOut" @click="logout">退出登录</button>
         </template>
-        <RouterLink v-else to="/login">登录</RouterLink>
+        <RouterLink v-else :to="{ path: '/login', query: { next: route.path === '/jobs' || route.meta.requiresAuth ? route.fullPath : '/jobs' } }">登录</RouterLink>
       </div>
     </div>
   </header>
   <ServiceStatus :show-job-sources="route.path === '/jobs'" />
   <main id="workspace" ref="workspace" class="shell workspace" tabindex="-1">
     <p v-if="signedOutError" role="alert" class="account-error mb-3">{{ signedOutError }}</p>
-    <RouterView :key="route.meta.requiresAuth ? `${route.path}:${account?.csrf_token}` : route.path" />
+    <LoginPrompt v-if="!account && (route.path === '/jobs' || route.meta.requiresAuth)" :page="!!route.meta.requiresAuth" />
+    <RouterView v-if="!route.meta.requiresAuth || account" :key="route.meta.requiresAuth ? `${route.path}:${account?.csrf_token}` : route.path" />
   </main>
 </template>

@@ -6,8 +6,8 @@ from sqlalchemy import case, func, select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.db.research import ModelUsage
-from app.domain.research import ModelFailure, RunInterrupted
+from app.db.research import ModelUsage, ResearchRun
+from app.domain.research import ModelFailure, ModelReservationDenied, RunInterrupted
 from app.services.research import Claim, require_claim
 
 
@@ -19,6 +19,50 @@ def cost(settings: Settings, prompt: int, completion: int) -> Decimal:
         + completion * settings.llm_output_usd_per_million
     )
     return (amount / 1_000_000).quantize(Decimal("0.00000001"), rounding=ROUND_UP)
+
+
+def _remaining(
+    db: Session, settings: Settings, run: ResearchRun, now: datetime
+) -> tuple[int, Decimal]:
+    billed_tokens = case(
+        (
+            ModelUsage.prompt_tokens.is_not(None),
+            ModelUsage.prompt_tokens + ModelUsage.completion_tokens,
+        ),
+        else_=ModelUsage.reserved_tokens,
+    )
+    billed_cost = func.coalesce(ModelUsage.estimated_cost, ModelUsage.reserved_cost)
+    run_tokens, run_cost = db.execute(
+        select(
+            func.coalesce(func.sum(billed_tokens), 0), func.coalesce(func.sum(billed_cost), 0)
+        ).where(ModelUsage.run_id == run.id)
+    ).one()
+    model_day = now.date()
+    daily_user, daily_global = db.execute(
+        select(
+            func.coalesce(func.sum(billed_tokens).filter(ModelUsage.user_id == run.user_id), 0),
+            func.coalesce(func.sum(billed_cost), 0),
+        ).where(ModelUsage.quota_day == model_day)
+    ).one()
+    return (
+        min(
+            int(settings.research_max_model_tokens - run_tokens),
+            int(settings.research_user_daily_model_tokens - daily_user),
+        ),
+        min(
+            settings.research_max_cost_usd - run_cost,
+            settings.global_daily_cost_limit_usd - daily_global,
+        ),
+    )
+
+
+def remaining(db: Session, settings: Settings, claim: Claim) -> tuple[int, Decimal]:
+    with db.begin():
+        run = require_claim(db, claim)
+        now = datetime.now(UTC)
+        if run.cancel_requested_at or run.deadline_at <= now:
+            raise RunInterrupted()
+        return _remaining(db, settings, run, now)
 
 
 def reserve(
@@ -45,35 +89,16 @@ def reserve(
         now = datetime.now(UTC)
         if run.deadline_at <= now:
             raise RunInterrupted()
-        billed_tokens = case(
-            (
-                ModelUsage.prompt_tokens.is_not(None),
-                ModelUsage.prompt_tokens + ModelUsage.completion_tokens,
-            ),
-            else_=ModelUsage.reserved_tokens,
-        )
-        billed_cost = func.coalesce(ModelUsage.estimated_cost, ModelUsage.reserved_cost)
-        run_tokens, run_cost = db.execute(
-            select(
-                func.coalesce(func.sum(billed_tokens), 0), func.coalesce(func.sum(billed_cost), 0)
-            ).where(ModelUsage.run_id == run.id)
-        ).one()
-        model_day = now.date()
-        daily_user, daily_global = db.execute(
-            select(
-                func.coalesce(func.sum(billed_tokens).filter(ModelUsage.user_id == run.user_id), 0),
-                func.coalesce(func.sum(billed_cost), 0),
-            ).where(ModelUsage.quota_day == model_day)
-        ).one()
+        available_tokens, available_cost = _remaining(db, settings, run, now)
         reserved_cost = cost(settings, prompt, completion)
         tokens = prompt + completion
-        if (
-            run_tokens + tokens > settings.research_max_model_tokens
-            or run_cost + reserved_cost > settings.research_max_cost_usd
-            or daily_user + tokens > settings.research_user_daily_model_tokens
-            or daily_global + reserved_cost > settings.global_daily_cost_limit_usd
-        ):
-            raise ModelFailure("MODEL_BUDGET_EXCEEDED")
+        if task_id.startswith("tm_") and (run.research_input or {}).get("allow_model_synthesis"):
+            headroom = min(4500, settings.research_max_model_tokens // 5)
+            output_headroom = min(1200, headroom // 3)
+            available_tokens -= headroom
+            available_cost -= cost(settings, headroom - output_headroom, output_headroom)
+        if tokens > available_tokens or reserved_cost > available_cost:
+            raise ModelReservationDenied()
         identifier = uuid4()
         db.add(
             ModelUsage(
@@ -84,7 +109,7 @@ def reserve(
                 provider="openai_compatible",
                 model_id=settings.llm_model_id,
                 request_key=key,
-                quota_day=model_day,
+                quota_day=now.date(),
                 reserved_tokens=tokens,
                 reserved_cost=reserved_cost,
                 status="pending",

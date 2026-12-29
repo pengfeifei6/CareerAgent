@@ -14,6 +14,7 @@ from app.api.research_contracts import (
     ResearchRunAccepted,
     ResearchRunSummary,
 )
+from app.core import telemetry
 from app.core.config import Settings
 from app.db.accounts import User
 from app.db.jobs import Job
@@ -64,6 +65,7 @@ class Dispatch:
     event_key: str
     generation: int
     queue: str
+    workflow: str
     token: UUID
     request_id: str
     traceparent: str | None
@@ -141,23 +143,23 @@ def _finish(
         .where(ModelUsage.run_id == run.id, ModelUsage.status == "pending")
         .values(status="unknown")
     )
-    if status != "succeeded":
-        task_status = "cancelled" if status == "cancelled" else "failed"
-        for task in db.scalars(
-            select(ResearchTask).where(
-                ResearchTask.run_id == run.id, ResearchTask.status == "running"
-            )
-        ):
-            task.status = task_status
-            task.finished_at = now
-            _event(
-                db,
-                run,
-                f"task_{task_status}",
-                "执行步骤已中止。",
-                task_id=task.task_id,
-                stage=cast(ResearchStage | None, task.stage),
-            )
+    task_status = "cancelled" if status == "cancelled" else "failed"
+    for task in db.scalars(
+        select(ResearchTask).where(ResearchTask.run_id == run.id, ResearchTask.status == "running")
+    ):
+        task.status = task_status
+        task.finished_at = now
+        _event(
+            db,
+            run,
+            f"task_{task_status}",
+            "自主步骤未完成，已由后续流程完成研究。"
+            if status == "succeeded"
+            else "执行步骤已中止。",
+            task_id=task.task_id,
+            error_code="TEAM_FALLBACK" if status == "succeeded" else code,
+            stage=cast(ResearchStage | None, task.stage),
+        )
     message = {
         "succeeded": "AI 简历预览已保存。"
         if run.workflow == RESUME_WORKFLOW
@@ -327,6 +329,7 @@ def create(
             )
         )
         _queue(db, run, now)
+        telemetry.annotate(workflow=workflow, run_id=run.id, graph_version=run.graph_version)
         return _accepted(run)
 
 
@@ -414,7 +417,7 @@ def claim_dispatches(db: Session) -> list[Dispatch]:
     with db.begin():
         now = datetime.now(UTC)
         claimed = []
-        for row, request_id, traceparent in repo.dispatchable(db, now):
+        for row, request_id, traceparent, workflow in repo.dispatchable(db, now):
             token = uuid4()
             row.status = "processing"
             row.available_at = now + timedelta(seconds=10)
@@ -426,6 +429,7 @@ def claim_dispatches(db: Session) -> list[Dispatch]:
                     row.event_key,
                     row.generation,
                     row.queue_name,
+                    workflow,
                     token,
                     request_id,
                     traceparent,

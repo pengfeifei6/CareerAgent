@@ -560,10 +560,25 @@ def read_report(db: Session, owner: UUID, run: ResearchRun) -> ResearchReportDoc
         title=row.title,
         summary=summary,
         generated_at=row.generated_at,
+        helpful=row.helpful,
         graph_version=row.graph_version,
         prompt_version=row.prompt_version,
         model_id=row.model_id,
     )
+
+
+def rate_report(db: Session, owner: UUID, run: ResearchRun, helpful: bool) -> bool:
+    # The caller locks the owned run. Recheck source access before accepting a vote.
+    document = read_report(db, owner, run)
+    if document.helpful == helpful:
+        return False
+    if document.helpful is not None:
+        raise AccountError(409, "REPORT_ALREADY_RATED", "这份报告已评价，请刷新查看。")
+    row = db.get(ResearchReport, document.id)
+    if not row or row.user_id != owner:
+        raise AccountError(404, "REPORT_NOT_FOUND", "找不到该报告。")
+    row.helpful = helpful
+    return True
 
 
 def partial_sources(db: Session, owner: UUID, run: ResearchRun) -> list[ResearchSource]:

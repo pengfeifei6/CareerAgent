@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
-from sqlalchemy import and_, case, or_, select
+from sqlalchemy import and_, case, literal_column, or_, select
 from sqlalchemy.orm import Session
 
 from app.api.resume_contracts import (
@@ -20,7 +20,13 @@ from app.db.resumes import JobMatchResult, ProfileSkill
 from app.domain.accounts import AccountError
 from app.domain.jobs import SKILL_PATTERNS
 from app.domain.learning import skill_signal
-from app.domain.matching import DEGREE_LABELS, DEGREE_RANK, OPTIONAL, required_qualifications
+from app.domain.matching import (
+    DEGREE_LABELS,
+    DEGREE_RANK,
+    MULTI_COHORT,
+    OPTIONAL,
+    required_qualifications,
+)
 from app.domain.resume import canonical_skill
 from app.repositories import accounts, jobs, resumes
 
@@ -256,17 +262,23 @@ def ranking_hard_conflict(profile: Profile):
         (Job.min_experience_months, profile.work_experience_months, "min_experience_months"),
     ]
     degree_rank = case(DEGREE_RANK, value=Job.degree_requirement, else_=None)
+    rejected_literal = literal_column("'rejected'")
+    optional_literal = literal_column(f"'{OPTIONAL}'")
+    requirements_literal = literal_column("'requirements'")
+    multi_cohort_literal = literal_column(f"'{MULTI_COHORT}'")
     conflicts = []
     for column, value, field in pairs:
         if value is None:
             continue
+        # Use SQL literals matching the partial indexes on job_evidence so PostgreSQL
+        # satisfies each EXISTS check with an Index-Only Scan instead of a regex Seq Scan.
         explicit = (
             select(JobEvidence.id)
             .where(
                 JobEvidence.snapshot_id == Job.current_snapshot_id,
-                JobEvidence.field_name == field,
-                JobEvidence.review_status != "rejected",
-                ~JobEvidence.source_excerpt.op("~*")(OPTIONAL),
+                JobEvidence.field_name == literal_column(f"'{field}'"),
+                JobEvidence.review_status != rejected_literal,
+                JobEvidence.source_excerpt.op("!~*")(optional_literal),
             )
             .correlate(Job)
             .exists()
@@ -285,8 +297,8 @@ def ranking_hard_conflict(profile: Profile):
                 & ~select(JobEvidence.id)
                 .where(
                     JobEvidence.snapshot_id == Job.current_snapshot_id,
-                    JobEvidence.field_name == "requirements",
-                    JobEvidence.source_excerpt.op("~")("[0-9]{4}.*[-至到、/,].*[0-9]{4}"),
+                    JobEvidence.field_name == requirements_literal,
+                    JobEvidence.source_excerpt.op("~")(multi_cohort_literal),
                 )
                 .correlate(Job)
                 .exists()

@@ -52,7 +52,7 @@ onMounted(async () => {
         <button class="job-control" type="button" :disabled="busy" @click="run('analyze')">{{ selected ? '重新匹配' : '分析匹配' }}</button>
         <button class="job-link" type="button" :disabled="busy" @click="run('history')">匹配历史</button>
       </div>
-      <RouterLink v-else class="job-link" :to="{ path: '/login', query: { next: '/jobs' } }">登录后分析</RouterLink>
+      <RouterLink v-else class="job-link" :to="{ path: '/login', query: { next: '/jobs?job=' + jobId } }">登录后分析</RouterLink>
     </div>
     <p v-if="error" role="alert" class="account-error">{{ error }}</p>
     <p v-if="busy" role="status">正在读取匹配结果…</p>

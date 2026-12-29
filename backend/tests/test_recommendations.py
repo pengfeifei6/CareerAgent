@@ -310,3 +310,24 @@ def test_unknown_job_location_is_excluded_from_content_score_and_detail_agrees(r
     assert recommendation.available_weight == 10
     detail = job_detail(db, candidate.id, owner.id)
     assert detail.recommendation == recommendation
+
+
+def test_ranking_hard_conflict_uses_index_matching_literals():
+    from sqlalchemy.dialects import postgresql
+
+    from app.services.matching import ranking_hard_conflict
+
+    profile = SimpleNamespace(
+        education_level="master", graduation_year=2028, work_experience_months=0
+    )
+    expr = ranking_hard_conflict(profile)
+    assert expr is not None
+    sql = str(expr.compile(dialect=postgresql.dialect()))
+    assert "job_evidence.field_name = 'degree_requirement'" in sql
+    assert "job_evidence.review_status != 'rejected'" in sql
+    assert (
+        "job_evidence.source_excerpt !~* '优先|加分|preferred|nice.to.have|bonus|非必须|不限'"
+        in sql
+    )
+    assert "job_evidence.field_name = 'requirements'" in sql
+    assert "job_evidence.source_excerpt ~ '[0-9]{4}.*[-至到、/,].*[0-9]{4}'" in sql

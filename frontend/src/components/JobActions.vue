@@ -57,6 +57,9 @@ onBeforeUnmount(() => { request++ })
     </template>
     <small v-if="error" role="alert">{{ error }} <button type="button" class="job-link" @click="refresh">重试</button></small>
   </div>
+  <p v-else class="job-actions">
+    <RouterLink class="job-link" :to="{ path: '/login', query: { next: '/jobs?job=' + jobId } }">登录后收藏、订阅或记录投递</RouterLink>
+  </p>
 </template>
 
 <style scoped>

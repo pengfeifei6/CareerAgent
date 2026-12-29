@@ -2,6 +2,7 @@ name: careeragent-server
 services:
   postgres:
     image: pgvector/pgvector:0.8.7-pg17-trixie
+    command: ["postgres", "-c", "jit=off"]
     environment:
       POSTGRES_DB: careeragent
       POSTGRES_USER: careeragent

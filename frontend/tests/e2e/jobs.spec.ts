@@ -380,6 +380,22 @@ test('guest can retry, use keyword fallback, clear empty filters and reach login
   await expect(page.getByRole('button', { name: '导入 JD' })).toBeVisible()
 })
 
+test('guest views public job evidence and returns to the selected job after login', async ({ page }) => {
+  await installJobsApi(page)
+  await page.goto('/jobs?job=' + dataJob.id)
+  await expect(page.getByRole('region', { name: '登录引导' })).toBeVisible()
+  const detail = page.getByRole('region', { name: '岗位详情', exact: true })
+  await expect(detail.getByRole('heading', { name: dataJob.title, exact: true })).toBeVisible()
+  await detail.getByRole('link', { name: '登录后分析', exact: true }).click()
+  await expect(page).toHaveURL(url => url.searchParams.get('next') === '/jobs?job=' + dataJob.id)
+  await page.getByLabel('用户名或邮箱', { exact: true }).fill(demoAccount.email!)
+  await page.getByLabel('密码', { exact: true }).fill('local-browser-test-password')
+  await page.getByRole('button', { name: '登录', exact: true }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/jobs' && url.searchParams.get('job') === dataJob.id)
+  await expect(detail.getByRole('heading', { name: dataJob.title, exact: true })).toBeVisible()
+  await expect(page.getByRole('region', { name: '登录引导' })).toHaveCount(0)
+})
+
 test('signed-in user can fall back to text, save filters and reuse them', async ({ page }) => {
   await installJobsApi(page, true)
   await page.goto('/jobs')

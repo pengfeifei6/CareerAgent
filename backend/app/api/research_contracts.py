@@ -268,7 +268,12 @@ class ReportBody(BaseModel):
     web_sources: list[WebResearchSource] = Field(default_factory=list, max_length=100)
 
 
+class ReportFeedback(InputModel):
+    helpful: bool = Field(strict=True)
+
+
 class ResearchReportDocument(ReportBody):
+    helpful: bool | None = None
     id: UUID
     run_id: UUID
     question: str
@@ -290,3 +295,80 @@ class QuickAnswer(BaseModel):
     evidence: list[ResearchEvidence]
     findings: list[ResearchFinding]
     limitations: list[str]
+
+
+type JobChatMode = Literal["user", "model", "fallback", "local"]
+
+
+class JobChatCreate(InputModel):
+    job_id: UUID
+    include_profile: bool = False
+    allow_external_model: bool = False
+
+
+class JobChatTurn(InputModel):
+    question: Annotated[str, Field(min_length=1, max_length=2000)]
+    expected_seq: int = Field(ge=0, le=100_000)
+    include_profile: bool | None = None
+    allow_external_model: bool | None = None
+
+    @field_validator("question")
+    @classmethod
+    def check_chat_question(cls, value: str) -> str:
+        cleaned = " ".join(value.split())
+        if not cleaned:
+            raise ValueError("请输入你想追问的问题。")
+        return cleaned
+
+
+class JobChatProfileCondition(BaseModel):
+    label: str
+    status: Literal["eligible", "ineligible", "unknown"]
+    detail: str
+
+
+class JobChatProfileSummary(BaseModel):
+    eligibility: Literal["eligible", "ineligible", "unknown"]
+    matched_skills: list[str] = Field(default_factory=list)
+    skill_gaps: list[str] = Field(default_factory=list)
+    conditions: list[JobChatProfileCondition] = Field(default_factory=list)
+
+
+class JobChatLine(BaseModel):
+    seq: int
+    role: Literal["user", "assistant"]
+    content: str
+    mode: JobChatMode
+    citations: list[ResearchEvidence] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    model_id: str | None = None
+    created_at: datetime
+
+
+class JobChatThread(BaseModel):
+    id: UUID
+    job_id: UUID
+    snapshot_id: UUID | None = None
+    title: str
+    job_title: str
+    company_name: str | None = None
+    include_profile: bool
+    allow_external_model: bool
+    last_seq: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class JobChatSessionPage(BaseModel):
+    items: list[JobChatThread]
+
+
+class JobChatHistory(JobChatThread):
+    source: ResearchSource | None = None
+    profile_match: JobChatProfileSummary | None = None
+    messages: list[JobChatLine] = Field(default_factory=list)
+    has_more: bool = False
+
+
+class DeleteJobChat(BaseModel):
+    deleted: bool = True

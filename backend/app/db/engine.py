@@ -14,6 +14,6 @@ def create_database_engine(url: str, timeout_seconds: int) -> Engine:
         poolclass=NullPool,
         connect_args={
             "connect_timeout": timeout_seconds,
-            "options": f"-c statement_timeout={timeout_seconds * 1000}",
+            "options": f"-c statement_timeout={timeout_seconds * 1000} -c jit=off",
         },
     )

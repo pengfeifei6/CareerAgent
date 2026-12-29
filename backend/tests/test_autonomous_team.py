@@ -111,7 +111,10 @@ def test_agent_mode_requires_independent_consent_and_model(external, agents, mod
     assert team_enabled(q, s) is expected
 
 
-def test_specialists_exchange_grounded_messages_and_replay_completed_calls():
+@pytest.mark.parametrize(
+    "invalid_first", [False, True, "repeat", "message", "delegation", "peer_notice", "followup"]
+)
+def test_specialists_exchange_grounded_messages_and_replay_completed_calls(invalid_first):
     from app.agent_engine.research_team import ResearchTeam
     from app.agent_engine.research_tools import MatchOutput, PinnedJobs
     from app.api.research_contracts import ResearchEvidence, SnapshotRef
@@ -158,7 +161,7 @@ def test_specialists_exchange_grounded_messages_and_replay_completed_calls():
 
         async def observe(self, state):
             tools_used.append("observer")
-            return {"followup": False, "round": 0}
+            return {"followup": invalid_first == "followup", "round": 0}
 
         async def structured_output(self, claim, task_id, call_id, *, context, output, **kwargs):
             ctx = json.loads(context)
@@ -166,7 +169,12 @@ def test_specialists_exchange_grounded_messages_and_replay_completed_calls():
             if "discovery" not in completed:
                 roles = ["discovery"]
             elif "analysis" not in completed:
-                roles = ["analysis", "matching"]
+                if invalid_first == "delegation":
+                    assert ctx["searched_keyword_indices"] == [0]
+                    assert "discovery" not in ctx["allowed_roles"]
+                    roles = ["discovery", "analysis"]
+                else:
+                    roles = ["analysis", "matching"]
             else:
                 assert any(
                     m["recipient"] == "observer" and m["summary"] == "请核对 Python"
@@ -190,7 +198,41 @@ def test_specialists_exchange_grounded_messages_and_replay_completed_calls():
             if role == "observer":
                 assert "请核对 Python" in encoded
             results = [m for m in messages if m["role"] == "tool"]
-            if not results:
+            if role == "discovery":
+                search = next(t["function"] for t in tools if t["function"]["name"] == "job_search")
+                assert search["parameters"]["properties"]["keyword_index"]["enum"] == [0]
+            if role == "discovery" and invalid_first in (True, "repeat") and not results:
+                name, args = "job_search", {"keyword_index": 1}
+            elif role == "discovery" and invalid_first in (True, "repeat") and len(results) == 1:
+                assert json.loads(results[0]["content"]) == {
+                    "error": "TEAM_QUERY_DENIED",
+                    "allowed_keyword_indices": [0],
+                }
+                name, args = "job_search", {"keyword_index": 1 if invalid_first == "repeat" else 0}
+            elif role == "discovery" and invalid_first == "message" and len(results) == 1:
+                schema = next(
+                    t["function"] for t in tools if t["function"]["name"] == "send_message"
+                )
+                assert schema["parameters"]["properties"]["evidence_ids"]["maxItems"] == 0
+                name, args = (
+                    "send_message",
+                    {
+                        "recipient": "supervisor",
+                        "summary": "检索完成",
+                        "evidence_ids": ["invented"],
+                    },
+                )
+            elif role == "discovery" and invalid_first == "message" and len(results) == 2:
+                rejection = json.loads(results[-1]["content"])
+                assert (
+                    rejection["error"] == "TEAM_INVALID_MESSAGE"
+                    and rejection["allowed_evidence_ids"] == []
+                )
+                name, args = (
+                    "send_message",
+                    {"recipient": "supervisor", "summary": "检索完成", "evidence_ids": []},
+                )
+            elif not results:
                 name = {
                     "discovery": "job_search",
                     "analysis": "job_evidence_stats",
@@ -220,13 +262,36 @@ def test_specialists_exchange_grounded_messages_and_replay_completed_calls():
             else:
                 name, args = "finish_task", {}
             assert name in available
-            return ToolTurn(
-                calls=[ModelToolCall(id="c" + str(len(results)), name=name, arguments=args)]
-            )
+            selected = [ModelToolCall(id="c" + str(len(results)), name=name, arguments=args)]
+            if invalid_first == "peer_notice" and role == "observer" and name == "send_message":
+                selected.append(
+                    ModelToolCall(
+                        id="notice",
+                        name="send_message",
+                        arguments={
+                            "recipient": "analysis",
+                            "summary": "已完成核验",
+                            "evidence_ids": [],
+                        },
+                    )
+                )
+            return ToolTurn(calls=selected)
 
     flow = Flow()
     flow.gateway = flow
     result = asyncio.run(ResearchTeam(flow, scope).run())
+    if invalid_first == "repeat":
+        assert result.collaboration.mode == "fallback"
+        assert result.collaboration.rounds == 1
+        assert tools_used == []
+        assert len(calls) == 3  # supervisor + two bounded attempts
+        assert asyncio.run(ResearchTeam(flow, scope).run()) == result
+        assert len(calls) == 3
+        return
+    if invalid_first == "followup":
+        assert result.collaboration.mode == "fallback"
+        assert result.collaboration.rounds == flow.settings.research_team_max_rounds
+        return
     assert result.collaboration.mode == "autonomous"
     assert result.collaboration.rounds == 3 and len(result.collaboration.messages) >= 2
     assert set(tools_used) == {"discovery", "matching", "analysis", "observer"}
@@ -452,3 +517,56 @@ def test_previous_sample_message_cannot_finalize_new_sample():
 
     team.delegate, team.specialist = delegate, specialist
     assert asyncio.run(team.run()).collaboration.mode == "fallback"
+
+
+def test_native_invalid_turn_uses_existing_retry_as_structured_tool_plan(monkeypatch):
+    from app.integrations.llm_gateway import model_budget
+
+    class Session:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return None
+
+    requests = []
+    statuses = []
+    monkeypatch.setattr(model_budget, "reserve", lambda *args: uuid4())
+    monkeypatch.setattr(model_budget, "settle", lambda *args: statuses.append(args[3]))
+
+    def provider(request):
+        body = json.loads(request.content)
+        requests.append(body)
+        if len(requests) == 1:
+            message = {"content": "No function call", "tool_calls": None}
+        else:
+            assert "response_format" in body
+            message = {
+                "content": json.dumps(
+                    {"calls": [{"id": "retry_call", "name": "finish_task", "arguments": {}}]}
+                )
+            }
+        return httpx.Response(
+            200,
+            json={
+                "usage": {"prompt_tokens": 10, "completion_tokens": 10},
+                "choices": [{"message": message}],
+            },
+        )
+
+    async def check():
+        claim = SimpleNamespace(run_id=uuid4(), deadline=datetime.now(UTC) + timedelta(seconds=30))
+        async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as http:
+            gateway = ModelGateway(configured(), Session, http)
+            turn = await gateway.tool_turn(
+                claim,
+                "tm_2_analysis_1",
+                "decide",
+                messages=[{"role": "system", "content": "Choose a tool"}],
+                tools=[{"type": "function", "function": {"name": "finish_task"}}],
+            )
+            assert turn.calls[0].name == "finish_task"
+
+    asyncio.run(check())
+    assert len(requests) == 2
+    assert statuses == ["invalid_output", "completed"]

@@ -35,13 +35,17 @@ async def handle_database_error(request: Request, _exc: OperationalError) -> JSO
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     expose_docs = settings.app_env in {"development", "test"}
+    db_url = settings.database_url.get_secret_value() if settings.database_url else None
+    connect_args: dict[str, object] = {"connect_timeout": settings.health_timeout_seconds}
+    if db_url and db_url.startswith("postgresql"):
+        connect_args["options"] = "-c jit=off"
     engine = (
         create_engine(
-            settings.database_url.get_secret_value(),
+            db_url,
             pool_pre_ping=True,
-            connect_args={"connect_timeout": settings.health_timeout_seconds},
+            connect_args=connect_args,
         )
-        if settings.database_url
+        if db_url
         else None
     )
 

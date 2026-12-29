@@ -1,5 +1,7 @@
 # CareerAgent · 数据库与持久化模型设计
 
+2026-12-14 授权公开批次复用现有表，不新增迁移。`job_sources.source_type=reviewed_import`，来源策略记录用户审核依据、来源域名及公开读取范围，禁止自动采集和默认向量化。公开副本使用 `jobs.visibility=public`、空 `owner_user_id`、来源 ID 和原岗位 UUID 作为来源内唯一身份；原私有行保留。仅复制清单绑定的当前 snapshot/evidence 到独立公开行及对象键，不复制旧历史或个人业务记录；复制保留真实内容哈希和核验时间，公开副本的版本从 1 开始。`admin_audit_logs.action=job.published` 记录公开 ID、原岗位/快照 ID 和审批依据。岗位及对象键采用确定性 UUID，重复清单不重复生成记录；失败后的无引用对象可按既有对象清理策略回收。
+
 2026-12-11 增量（FR-05/07/08/09/18/23）：`0013` 迁移为 Profile 增加 `collaborative_recommendations boolean NOT NULL DEFAULT false` 与交互查询索引。协同推荐复用 saved_jobs/applications，不新增浏览追踪或跨用户持久模型；仅活跃、已授权用户与允许共享的岗位参与，请求内计算，撤回授权或删除后下一请求即停止参与。团队消息、模型/工具结果和在线材料复用本人 `research_tasks.result_summary` 与报告 JSON；在线来源带 URL、获取时间、内容哈希和截断摘录，与既有岗位 snapshot/evidence 分开。导出、删除和访问继续沿用 run/user 归属，不写公开日志。详细约束见[批准设计](superpowers/specs/2026-12-11-autonomous-agents-mcp-recommendation-design.md)。
 
 > **Data Schema Specification**  
@@ -422,3 +424,7 @@ CanEditLearning(user, plan) = plan.user_id == user.id
 受控官方采集附带 `RecruitmentContext(category,evidence,mapping_version=campus-v1)`，在 `job_snapshots.fetch_metadata.recruitment_context` 和 `job_evidence` 中分别保存项目元数据与字段证据。普通导入Schema不接受官方上下文。旧目录按ID、来源、标题和当前快照清单审查后设置is_listed=false并记AdminAudit，不删除外键、快照、收藏、投递或用户记录；查询核验状态也不能绕过is_listed。推荐薪资参考集排除退出目录的记录。
 
 2026-12-04删除补充：用户明确要求删除后，未知类别未上架目录项通过受控维护服务物理清理。有历史引用的jobs/job_snapshots保留必要存根，is_listed=false、shared_with_members=false；job_evidence只保留引用摘录。存根extracted_fields仅含删除说明及空职责/要求，fetch_metadata含content_deleted、reason、deleted_at、previous_content_hash；hash对应删除说明，parser_version=deleted-v1，对象原文同样替换为说明。无引用快照、证据、向量、导入去重记录实际删除，报告、匹配、投递及备注不级联删除。统一request_id关联清理审计；操作清单为服务器root私有运维文件，无新表或迁移。
+
+## 研究报告评价与追踪
+
+`0016_report_helpfulness` 在 `0015_quick_chat_sessions` 之后新增 `research_reports.helpful boolean NULL`。空值表示未评价，真或假表示本人明确选择。沿用报告所有权、导出及级联删除。在同一事务中锁本人 Run，复核来源后只写第一次，相同值幂等、冲突返回 409。报告查询返回 `helpful`。外部评分只关联服务端保留的 `research_runs.traceparent`，无原始追踪时不补造。存储边界与保留策略见 [Langfuse 说明](LANGFUSE.md)。

@@ -108,21 +108,40 @@ def find_jobs(db: Session, settings: Settings, owner: UUID | None, query: JobQue
     use_profile = query.sort == "match" or (
         query.view == "recommended" and query.sort == "relevance" and not query.q
     )
-    scoring = scored_jobs(db, owner, statement, now)
-    statement = scoring.statement
-    order = scoring.order if use_profile else ()
     projections = {}
-    items, total, semantic = ranked_jobs(
-        db,
-        statement,
-        query.q,
-        sort="relevance" if query.sort == "match" and not order else query.sort,
-        page=query.page,
-        page_size=query.page_size,
-        embedder=embedder,
-        rank_order=order,
-        projected_rows=projections,
-    )
+    if use_profile:
+        scoring = scored_jobs(db, owner, statement, now)
+        order = scoring.order
+        items, total, semantic = ranked_jobs(
+            db,
+            scoring.statement,
+            query.q,
+            sort="relevance" if query.sort == "match" and not order else query.sort,
+            page=query.page,
+            page_size=query.page_size,
+            embedder=embedder,
+            rank_order=order,
+            projected_rows=projections,
+        )
+        personalized = bool(order) and scoring.personalized
+    else:
+        items, total, semantic = ranked_jobs(
+            db,
+            statement,
+            query.q,
+            sort=query.sort,
+            page=query.page,
+            page_size=query.page_size,
+            embedder=embedder,
+        )
+        personalized = False
+        if items:
+            page_scoring = scored_jobs(
+                db, owner, select(Job).where(Job.id.in_([job.id for job in items])), now
+            )
+            projections = {
+                row[0].id: row._mapping for row in db.execute(page_scoring.statement).all()
+            }
     source_ids = {job.source_id for job in items if job.source_id}
     sources = dict(
         db.execute(select(JobSource.id, JobSource.name).where(JobSource.id.in_(source_ids)))
@@ -141,7 +160,7 @@ def find_jobs(db: Session, settings: Settings, owner: UUID | None, query: JobQue
         page=query.page,
         page_size=query.page_size,
         semantic_status=semantic,
-        personalized=bool(order) and scoring.personalized,
+        personalized=personalized,
         company_facets=repo.campus_company_counts(db, owner, query.scope),
     )
 

@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.agent_engine import checkpoints, research_graph, runtime_check
 from app.api.research_contracts import ReportBody
 from app.core.config import Settings
-from app.core.telemetry import trace_context, tracer
+from app.core.telemetry import annotate, failure, trace_context, tracer
 from app.db.engine import create_database_engine
 from app.domain.research import (
     CHECK_GRAPH_VERSION,
@@ -118,6 +118,8 @@ async def run_delivery(ctx: dict[str, Any], run_id: str, generation: int) -> Non
             kind=SpanKind.CONSUMER,
             attributes={
                 "careeragent.request_id": claim.request_id,
+                "careeragent.graph_version": claim.graph_version,
+                "careeragent.workflow": claim.workflow,
                 "careeragent.run_id": run_id,
                 "careeragent.delivery_generation": generation,
             },
@@ -166,9 +168,12 @@ async def _execute_claim(
                 )
             except ModelFailure as exc:
                 status, code = await database(research.finish_claim, claim, "failed", exc.code)
-            get_current_span().set_attribute("careeragent.run_status", status)
+            annotate(run_status=status)
+            if status in {"failed", "budget_exceeded"}:
+                failure(code or "RUN_FAILED")
             trace(claim, f"research.run_{status}", code=code)
         except RunInterrupted:
+            annotate(outcome="claim_released")
             trace(claim, "research.claim_released")
 
     supported = {
@@ -223,6 +228,7 @@ async def _execute_claim(
                 task.cancel()
             await asyncio.gather(graph, pulse, return_exceptions=True)
     except (OperationalError, PsycopgError):
+        failure("DATABASE_UNAVAILABLE")
         trace(claim, "research.database_interrupted", code="DATABASE_UNAVAILABLE")
     except TimeoutError:
         await finish("failed", "RUN_TIMEOUT")
@@ -274,6 +280,7 @@ async def dispatch_once(factory: sessionmaker[Session], redis: ArqRedis) -> None
             context=trace_context(item.traceparent),
             kind=SpanKind.PRODUCER,
             attributes={
+                "careeragent.workflow": item.workflow,
                 "careeragent.request_id": item.request_id,
                 "careeragent.run_id": str(item.run_id),
                 "messaging.destination.name": item.queue,
@@ -292,6 +299,7 @@ async def dispatch_once(factory: sessionmaker[Session], redis: ArqRedis) -> None
                         _queue_name=item.queue,
                     )
             except (RedisError, TimeoutError, OSError):
+                failure("QUEUE_UNAVAILABLE")
                 span.set_attribute("error.type", "QUEUE_UNAVAILABLE")
                 await asyncio.to_thread(report, item, False)
                 logger.warning(
@@ -314,11 +322,23 @@ async def run_scheduler(settings: Settings, factory: sessionmaker[Session]) -> N
             research.recover(db, settings)
             publish(db)
 
-    try:
+    async def maintain() -> None:
         while True:
             try:
                 await asyncio.to_thread(recover)
                 await asyncio.to_thread(process_due, factory, settings)
+            except (OperationalError, RedisError, TimeoutError, OSError):
+                logger.warning(
+                    '{"event":"research.maintenance_retry","error_code":"DEPENDENCY_UNAVAILABLE"}'
+                )
+            await asyncio.sleep(settings.research_scheduler_interval_seconds)
+
+    maintenance = asyncio.create_task(maintain())
+    try:
+        while True:
+            try:
+                if maintenance.done():
+                    maintenance.result()
                 if redis is None:
                     async with asyncio.timeout(4):
                         redis = await create_pool(
@@ -337,8 +357,10 @@ async def run_scheduler(settings: Settings, factory: sessionmaker[Session]) -> N
                 logger.warning(
                     '{"event":"research.scheduler_retry","error_code":"DEPENDENCY_UNAVAILABLE"}'
                 )
-            await asyncio.sleep(settings.research_scheduler_interval_seconds)
+            await asyncio.sleep(settings.research_dispatch_interval_seconds)
     finally:
+        maintenance.cancel()
+        await asyncio.gather(maintenance, return_exceptions=True)
         if redis is not None:
             await redis.aclose()
 

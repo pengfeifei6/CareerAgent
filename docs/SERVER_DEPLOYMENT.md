@@ -1,5 +1,19 @@
 # 现有服务器部署与维护
 
+## 2026-12-28 并行研究与报告预算
+
+发布至 `/opt/careeragent/releases/profile-resume-20261228T015611Z`，上一版 `profile-resume-20261227T133717Z`，发布前成对备份 `20261228T015540Z`。四个服务活动，公网首页与状态 API 返回 200，release_check、Nginx 检查通过。研究任务并行度设为 2，Worker 研究并发仍为 1，单次 24000 Token、0.20 USD 预算保持原值。对已失败生产研究进行只读重算，20 个岗位和 94 条本地证据全部保留，实际剩余 9398 Token 时新模型请求采样 9 个岗位，最大输出 640，预留 9113 Token、0.022066 USD，满足当时余额。Analysis 与 Matching 被安排到同批。未重新运行历史任务或调用真实模型。
+
+## 2026-12-27 Langfuse 发布
+
+同日 Supervisor 与团队闭环修复发布至 `/opt/careeragent/releases/profile-resume-20261227T133717Z`，上一版 `profile-resume-20261227T132029Z`，成对备份 `20261227T133635Z`。四个应用服务活动，公网首页和状态 API 返回 200，release_check、Nginx 检查通过，运行版本 research-team-v3，投递轮询 0.5 秒，Langfuse 启用。发布前隔离库真实 DeepSeek 合成双岗位实验最终实现三轮自主协作成功，65 项相关测试通过。
+
+同日消息引用与调度延迟修复发布至 `/opt/careeragent/releases/profile-resume-20261227T132029Z`，上一版 `profile-resume-20261227T125413Z`，成对备份 `20261227T131959Z`。四个服务活动，公网首页、状态 API、release_check 与 Nginx 检查通过。实测维护轮询 10 秒、投递轮询 0.5 秒，合成公开范围研究从创建到领取 0.871 秒，因刻意无匹配证据结束，模型调用零次，临时用户、Run 和 Checkpoint 已删除。Langfuse 四份专业角色 Prompt 升至版本 2。实际真实模型协作仍需后续用户研究验证。
+
+同日自主检索纠错发布至 `/opt/careeragent/releases/profile-resume-20261227T125413Z`，上一版 `profile-resume-20261227T120740Z`。发布前成对备份 `20261227T125341Z` 成功。四个服务活动，公网首页和状态 API 返回 200，release_check 与 Nginx 检查通过。线上验证关键词枚举 [0] 正确生成，Langfuse 仍启用。根据已核实的原研究记录，将唯一残留运行中的 Discovery 工具任务标记失败并追加 TEAM_QUERY_DENIED 事件，保留成功 Run 和原报告。未修改岗位核验时间。
+
+目标服务器 Ubuntu 22.04，2 vCPU，约 3.6 GiB 可用物理内存总量。复用现有 CareerAgent 服务及 Langfuse Cloud，发布前成对数据库和对象备份 `20261227T120707Z` 成功。当前 release 为 `/opt/careeragent/releases/profile-resume-20261227T120740Z`，上一版为 `profile-resume-20261221T025515Z`。迁移至 `0016_report_helpfulness`，API、研究 Worker、Scheduler 及 Ingestion 均活动。API、Worker、Scheduler 的进程环境确认已启用 Langfuse。远程合成 Trace 写入并读回成功，公网首页及状态 API 返回 200，PostgreSQL、Redis、对象存储、Schema、Checkpoint 就绪检查通过。发布后可用内存约 1.5 GiB，磁盘剩余 20 GiB，备份 timer 活动。实际用户研究与付费评测尚待运行验证。
+
 更新：2026-12-04。范围：FR-02～18，以及原有 P0 功能的部署运行。
 
 ## 当前部署：公司动态目录（2026-12-04）

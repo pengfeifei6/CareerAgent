@@ -468,3 +468,84 @@ def test_model_budget_retry_reconciliation_and_no_ambiguous_replay(runtime):
         assert [row.status for row in usage] == ["invalid_output", "completed", "unknown"]
         assert usage[0].prompt_tokens == 20 and usage[1].completion_tokens == 6
         assert usage[2].prompt_tokens is None and usage[2].reserved_cost > 0
+
+
+def test_successful_run_closes_unfinished_steps(runtime):
+    settings, factory, _, _, _, _, owner = runtime
+    with factory() as db:
+        run = research.create(db, settings, owner, "fallback-check", "fallback-check")
+    with factory() as db:
+        claim = research.claim_run(db, settings, run.run_id, 1, "test-worker")
+    assert claim
+    with factory() as db:
+        research.workflow_task(db, claim, "tm_1_discovery_1_t0", "analysis", message="Tool started")
+    with factory() as db:
+        assert research.finish_claim(db, claim, "succeeded") == ("succeeded", None)
+    with factory() as db:
+        task = db.get(ResearchTask, (run.run_id, "tm_1_discovery_1_t0"))
+        assert task.status == "failed" and task.finished_at is not None
+        assert db.get(ResearchRun, run.run_id).status == "succeeded"
+        from app.db.research import RunEvent
+
+        event = db.scalar(
+            select(RunEvent).where(
+                RunEvent.run_id == run.run_id, RunEvent.event_type == "task_failed"
+            )
+        )
+        assert event.payload["error_code"] == "TEAM_FALLBACK"
+
+
+def test_dispatch_runs_while_maintenance_is_blocked(monkeypatch):
+    from contextlib import nullcontext
+    from threading import Event
+
+    from app.workers import runtime as worker_runtime
+
+    maintenance_started = Event()
+    release_maintenance = Event()
+    dispatches = []
+
+    class Redis:
+        async def aclose(self):
+            pass
+
+    async def create_pool(*args, **kwargs):
+        return Redis()
+
+    def slow_maintenance(*args):
+        maintenance_started.set()
+        release_maintenance.wait(5)
+
+    async def dispatch_once(*args):
+        dispatches.append(asyncio.get_running_loop().time())
+
+    monkeypatch.setattr(worker_runtime, "create_pool", create_pool)
+    monkeypatch.setattr(worker_runtime, "dispatch_once", dispatch_once)
+    monkeypatch.setattr(worker_runtime.research, "recover", lambda *args: None)
+    monkeypatch.setattr(worker_runtime, "publish", lambda *args: None)
+    monkeypatch.setattr(worker_runtime, "process_due", slow_maintenance)
+    settings = Settings(
+        _env_file=None,
+        app_env="test",
+        redis_url="redis://localhost:6379/14",
+        research_scheduler_interval_seconds=10,
+        research_dispatch_interval_seconds=0.1,
+    )
+
+    async def check():
+        task = asyncio.create_task(
+            worker_runtime.run_scheduler(settings, lambda: nullcontext(None))
+        )
+        try:
+            assert await asyncio.to_thread(maintenance_started.wait, 2)
+            async with asyncio.timeout(2):
+                while len(dispatches) < 3:
+                    await asyncio.sleep(0.02)
+            assert not release_maintenance.is_set()
+            assert dispatches[-1] - dispatches[0] < 1
+        finally:
+            release_maintenance.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run(check())

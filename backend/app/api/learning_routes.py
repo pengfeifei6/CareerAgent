@@ -35,6 +35,7 @@ from app.api.learning_contracts import (
     TutorThread,
     TutorTurn,
 )
+from app.core import telemetry
 from app.db.jobs import Job, JobEvidence
 from app.db.learning import SkillFeedback
 from app.domain.accounts import Principal
@@ -278,4 +279,6 @@ def send_tutor(
 ) -> ResponseEnvelope[TutorHistory]:
     owner = account.principal.user_id
     require_rate_limit(db, "tutor_message", str(owner), 50)
-    return success(request, tutor.turn(db, request.app.state.settings, owner, session_id, body))
+    telemetry.annotate(workflow="learning_tutor", request_id=request.state.request_id)
+    with telemetry.observation("learning_tutor.turn"):
+        return success(request, tutor.turn(db, request.app.state.settings, owner, session_id, body))

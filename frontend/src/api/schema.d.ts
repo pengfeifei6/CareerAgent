@@ -1034,6 +1034,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/research/runs/{run_id}/report/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Rate Report */
+        put: operations["rate_report_api_v1_research_runs__run_id__report_feedback_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/research/runs/{run_id}/sources": {
         parameters: {
             query?: never;
@@ -1062,6 +1079,59 @@ export interface paths {
         put?: never;
         /** Answer */
         post: operations["answer_api_v1_research_answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/research/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Job Chats */
+        get: operations["list_job_chats_api_v1_research_chats_get"];
+        put?: never;
+        /** Create Job Chat */
+        post: operations["create_job_chat_api_v1_research_chats_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/research/chats/{session_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Job Chat */
+        get: operations["get_job_chat_api_v1_research_chats__session_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Job Chat */
+        delete: operations["delete_job_chat_api_v1_research_chats__session_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/research/chats/{session_id}/turns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send Job Chat Turn */
+        post: operations["send_job_chat_turn_api_v1_research_chats__session_id__turns_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1685,6 +1755,14 @@ export interface components {
              */
             confirmation: "删除我的账户";
         };
+        /** DeleteJobChat */
+        DeleteJobChat: {
+            /**
+             * Deleted
+             * @default true
+             */
+            deleted: boolean;
+        };
         /** DeleteSearch */
         DeleteSearch: {
             /**
@@ -2006,6 +2084,175 @@ export interface components {
                     [key: string]: unknown;
                 };
             };
+        };
+        /** JobChatCreate */
+        JobChatCreate: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /**
+             * Include Profile
+             * @default false
+             */
+            include_profile: boolean;
+            /**
+             * Allow External Model
+             * @default false
+             */
+            allow_external_model: boolean;
+        };
+        /** JobChatHistory */
+        JobChatHistory: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Title */
+            title: string;
+            /** Job Title */
+            job_title: string;
+            /** Company Name */
+            company_name?: string | null;
+            /** Include Profile */
+            include_profile: boolean;
+            /** Allow External Model */
+            allow_external_model: boolean;
+            /** Last Seq */
+            last_seq: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            source?: components["schemas"]["ResearchSource"] | null;
+            profile_match?: components["schemas"]["JobChatProfileSummary"] | null;
+            /** Messages */
+            messages?: components["schemas"]["JobChatLine"][];
+            /**
+             * Has More
+             * @default false
+             */
+            has_more: boolean;
+        };
+        /** JobChatLine */
+        JobChatLine: {
+            /** Seq */
+            seq: number;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Content */
+            content: string;
+            mode: components["schemas"]["JobChatMode"];
+            /** Citations */
+            citations?: components["schemas"]["ResearchEvidence"][];
+            /** Limitations */
+            limitations?: string[];
+            /** Model Id */
+            model_id?: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** @enum {string} */
+        JobChatMode: "user" | "model" | "fallback" | "local";
+        /** JobChatProfileCondition */
+        JobChatProfileCondition: {
+            /** Label */
+            label: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "eligible" | "ineligible" | "unknown";
+            /** Detail */
+            detail: string;
+        };
+        /** JobChatProfileSummary */
+        JobChatProfileSummary: {
+            /**
+             * Eligibility
+             * @enum {string}
+             */
+            eligibility: "eligible" | "ineligible" | "unknown";
+            /** Matched Skills */
+            matched_skills?: string[];
+            /** Skill Gaps */
+            skill_gaps?: string[];
+            /** Conditions */
+            conditions?: components["schemas"]["JobChatProfileCondition"][];
+        };
+        /** JobChatSessionPage */
+        JobChatSessionPage: {
+            /** Items */
+            items: components["schemas"]["JobChatThread"][];
+        };
+        /** JobChatThread */
+        JobChatThread: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Title */
+            title: string;
+            /** Job Title */
+            job_title: string;
+            /** Company Name */
+            company_name?: string | null;
+            /** Include Profile */
+            include_profile: boolean;
+            /** Allow External Model */
+            allow_external_model: boolean;
+            /** Last Seq */
+            last_seq: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** JobChatTurn */
+        JobChatTurn: {
+            /** Question */
+            question: string;
+            /** Expected Seq */
+            expected_seq: number;
+            /** Include Profile */
+            include_profile?: boolean | null;
+            /** Allow External Model */
+            allow_external_model?: boolean | null;
         };
         /** JobCorrection */
         JobCorrection: {
@@ -3035,6 +3282,11 @@ export interface components {
              */
             status: "removed";
         };
+        /** ReportFeedback */
+        ReportFeedback: {
+            /** Helpful */
+            helpful: boolean;
+        };
         /** ResearchEvidence */
         ResearchEvidence: {
             /**
@@ -3135,6 +3387,8 @@ export interface components {
             agent_collaboration?: components["schemas"]["AgentCollaboration"];
             /** Web Sources */
             web_sources?: components["schemas"]["WebResearchSource"][];
+            /** Helpful */
+            helpful?: boolean | null;
             /**
              * Id
              * Format: uuid
@@ -3433,6 +3687,11 @@ export interface components {
             data: components["schemas"]["AuthOptions"];
             meta: components["schemas"]["ResponseMeta"];
         };
+        /** ResponseEnvelope[DeleteJobChat] */
+        ResponseEnvelope_DeleteJobChat_: {
+            data: components["schemas"]["DeleteJobChat"];
+            meta: components["schemas"]["ResponseMeta"];
+        };
         /** ResponseEnvelope[DeleteSearch] */
         ResponseEnvelope_DeleteSearch_: {
             data: components["schemas"]["DeleteSearch"];
@@ -3486,6 +3745,16 @@ export interface components {
         /** ResponseEnvelope[JobActionState] */
         ResponseEnvelope_JobActionState_: {
             data: components["schemas"]["JobActionState"];
+            meta: components["schemas"]["ResponseMeta"];
+        };
+        /** ResponseEnvelope[JobChatHistory] */
+        ResponseEnvelope_JobChatHistory_: {
+            data: components["schemas"]["JobChatHistory"];
+            meta: components["schemas"]["ResponseMeta"];
+        };
+        /** ResponseEnvelope[JobChatSessionPage] */
+        ResponseEnvelope_JobChatSessionPage_: {
+            data: components["schemas"]["JobChatSessionPage"];
             meta: components["schemas"]["ResponseMeta"];
         };
         /** ResponseEnvelope[JobDetail] */
@@ -3636,6 +3905,11 @@ export interface components {
         /** ResponseEnvelope[Removed] */
         ResponseEnvelope_Removed_: {
             data: components["schemas"]["Removed"];
+            meta: components["schemas"]["ResponseMeta"];
+        };
+        /** ResponseEnvelope[ReportFeedback] */
+        ResponseEnvelope_ReportFeedback_: {
+            data: components["schemas"]["ReportFeedback"];
             meta: components["schemas"]["ResponseMeta"];
         };
         /** ResponseEnvelope[ResearchReportDocument] */
@@ -11035,6 +11309,97 @@ export interface operations {
             };
         };
     };
+    rate_report_api_v1_research_runs__run_id__report_feedback_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReportFeedback"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_ReportFeedback_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
     get_sources_api_v1_research_runs__run_id__sources_get: {
         parameters: {
             query?: never;
@@ -11142,6 +11507,445 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResponseEnvelope_QuickAnswer_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    list_job_chats_api_v1_research_chats_get: {
+        parameters: {
+            query?: {
+                job_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_JobChatSessionPage_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    create_job_chat_api_v1_research_chats_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobChatCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_JobChatHistory_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    get_job_chat_api_v1_research_chats__session_id__get: {
+        parameters: {
+            query?: {
+                before?: number | null;
+            };
+            header?: never;
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_JobChatHistory_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    delete_job_chat_api_v1_research_chats__session_id__delete: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_DeleteJobChat_"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Not Found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Too Many Requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorEnvelope"];
+                };
+            };
+        };
+    };
+    send_job_chat_turn_api_v1_research_chats__session_id__turns_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-CSRF-Token"?: string | null;
+            };
+            path: {
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JobChatTurn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponseEnvelope_JobChatHistory_"];
                 };
             };
             /** @description Unauthorized */

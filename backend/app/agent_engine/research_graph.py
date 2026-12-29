@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import Awaitable, Callable
+from decimal import Decimal
 from typing import Any, NotRequired, TypedDict
 from uuid import UUID
 
@@ -16,12 +17,12 @@ from app.agent_engine.research_plan import PLAN_SYSTEM, ResearchPlan, local_plan
 from app.agent_engine.research_synthesis import SYNTHESIS_SYSTEM
 from app.agent_engine.research_team import BUDGET_ERRORS, ResearchTeam, TeamResult, team_enabled
 from app.api.research_contracts import ReportBody, ResearchFinding, ResearchNarrative, SnapshotRef
+from app.core import telemetry
 from app.core.config import Settings
-from app.core.telemetry import tracer
-from app.domain.research import ModelFailure, ResearchFailure, ResearchStage
-from app.integrations.llm_gateway import ModelGateway
+from app.domain.research import ModelFailure, ModelReservationDenied, ResearchFailure, ResearchStage
+from app.integrations.llm_gateway import ModelGateway, reservation_prompt_tokens, structured_body
 from app.repositories import accounts
-from app.services import research
+from app.services import model_budget, research
 from app.services import research_materials as materials
 from app.services.research_decision import build_decision, synthesis_context, validate_narrative
 
@@ -39,6 +40,31 @@ class Planned(BaseModel):
     plan: ResearchPlan
     model_id: str | None = None
     limitation: str | None = None
+
+
+def fit_synthesis_context(
+    settings: Settings,
+    body: ReportBody,
+    question: str,
+    available_tokens: int,
+    available_cost: Decimal,
+) -> tuple[str, int]:
+    """Select the largest evidence budget and output limit that can be reserved."""
+    for sample_budget in range(8500, 0, -500):
+        context = synthesis_context(body, question, sample_budget=sample_budget)
+        if not json.loads(context)["jobs"]:
+            break
+        for maximum in (1600, 1000, 640):
+            request = structured_body(
+                settings, SYNTHESIS_SYSTEM, context, ResearchNarrative, maximum
+            )
+            prompt = reservation_prompt_tokens(request)
+            if (
+                prompt + maximum <= available_tokens
+                and model_budget.cost(settings, prompt, maximum) <= available_cost
+            ):
+                return context, maximum
+    raise ModelReservationDenied()
 
 
 class ResearchFlow:
@@ -66,19 +92,16 @@ class ResearchFlow:
         start: str,
         summary: Callable[[T], tuple[str, int | None]],
     ) -> T:
-        with tracer.start_as_current_span(
-            "research.task",
-            attributes={"careeragent.task_id": task_id},
-            record_exception=False,
-            set_status_on_exception=False,
-        ):
+        with telemetry.observation("research.task", task_id=task_id, stage=stage):
             existing = await self.db(
                 research.workflow_task, self.claim, task_id, stage, message=start
             )
+            telemetry.annotate(reused=existing is not None)
             if existing is not None:
                 return schema.model_validate(existing)
             result = await action()
             message, count = summary(result)
+            telemetry.annotate(result_count=count)
             await self.db(
                 research.workflow_task,
                 self.claim,
@@ -136,10 +159,17 @@ class ResearchFlow:
                         max_output_tokens=700,
                     )
                     validate_plan(plan, self.request.include_profile, 3)
+                    telemetry.annotate(mode="model")
+                    telemetry.score("plan_valid", True)
                     return Planned(plan=plan, model_id=self.settings.llm_model_id)
                 except ModelFailure as exc:
-                    if exc.code == "MODEL_BUDGET_EXCEEDED":
+                    if exc.code == "MODEL_BUDGET_EXCEEDED" and not isinstance(
+                        exc, ModelReservationDenied
+                    ):
                         raise
+                    telemetry.annotate(error_code=exc.code)
+                    if exc.code.startswith("INVALID_PLAN"):
+                        telemetry.score("plan_valid", False)
                     note = (
                         "模型响应超时，已采用本地计划。"
                         if exc.code == "MODEL_TIMEOUT"
@@ -149,6 +179,7 @@ class ResearchFlow:
                 note = "当前环境未配置模型，已采用本地计划。"
             plan = local_plan(self.request.include_profile)
             validate_plan(plan, self.request.include_profile, 3)
+            telemetry.annotate(mode="fallback" if note else "local")
             return Planned(plan=plan, limitation=note)
 
         await self.journal(
@@ -252,7 +283,8 @@ class ResearchFlow:
         return {"followup": False, "team_done": team_done}
 
     async def invoke(self, name: str, allowed: list[str], data: BaseModel) -> Any:
-        return await tools.invoke(name, allowed, data, self.context, self.settings, self.db)
+        with telemetry.observation("research.tool", tool_name=name):
+            return await tools.invoke(name, allowed, data, self.context, self.settings, self.db)
 
     async def evidence(self, round_id: int):
         refs = (await self.load(f"discovery_{round_id}", tools.PinnedJobs)).refs
@@ -300,6 +332,7 @@ class ResearchFlow:
                 ]
                 if missing:
                     warnings.append(f"样本未覆盖：{'、'.join(missing)}。")
+                telemetry.annotate(followup=followup)
                 return Observation(followup=followup, warnings=warnings)
 
         result = await self.journal(
@@ -404,14 +437,23 @@ class ResearchFlow:
             assert result.decision is not None
             if self.request.allow_external_model and self.request.allow_model_synthesis:
                 if self.settings.llm_api_base_url and self.settings.llm_model_id:
-                    context = synthesis_context(result, self.request.question)
-                    sampled = len(json.loads(context)["jobs"])
-                    if sampled < len(result.sources):
-                        result.limitations.append(
-                            f"受上下文预算限制，AI综合分析使用其中{sampled}个岗位的证据摘录；"
-                            "本地条件对照仍覆盖全部纳入岗位。"
-                        )
                     try:
+                        available_tokens, available_cost = await self.db(
+                            model_budget.remaining, self.settings, self.claim
+                        )
+                        context, output_tokens = fit_synthesis_context(
+                            self.settings,
+                            result,
+                            self.request.question,
+                            available_tokens,
+                            available_cost,
+                        )
+                        sampled = len(json.loads(context)["jobs"])
+                        if sampled < len(result.sources):
+                            result.limitations.append(
+                                f"受上下文预算限制，AI综合分析使用其中{sampled}个岗位的证据摘录；"
+                                "本地条件对照仍覆盖全部纳入岗位。"
+                            )
                         narrative = await self.gateway.structured_output(
                             self.claim,
                             "synthesis",
@@ -419,7 +461,7 @@ class ResearchFlow:
                             system=SYNTHESIS_SYSTEM,
                             context=context,
                             output=ResearchNarrative,
-                            max_output_tokens=1600,
+                            max_output_tokens=output_tokens,
                             timeout_seconds=self.settings.research_synthesis_timeout_seconds,
                         )
                         allowed = {
@@ -428,11 +470,21 @@ class ResearchFlow:
                             for e in j["evidence"]
                         }
                         validate_narrative(result, narrative, allowed)
+                        telemetry.score("citation_valid", True)
                         result.decision.narrative = narrative
                         result.decision.synthesis_mode = "model"
+                    except ModelReservationDenied:
+                        telemetry.annotate(error_code="MODEL_BUDGET_EXCEEDED")
+                        result.decision.synthesis_mode = "fallback"
+                        result.limitations.append(
+                            "本次剩余模型预算不足，已保留全部岗位证据、本地匹配和研究报告。"
+                        )
                     except ModelFailure as exc:
                         if exc.code in BUDGET_ERRORS:
                             raise
+                        telemetry.annotate(error_code=exc.code)
+                        if exc.code == "RESEARCH_SYNTHESIS_CITATION_INVALID":
+                            telemetry.score("citation_valid", False)
                         result.decision.synthesis_mode = "fallback"
                         result.limitations.append(
                             "AI综合分析暂不可用或未通过引用校验，已保留基于岗位证据与档案规则生成的决策清单。"
@@ -442,6 +494,11 @@ class ResearchFlow:
                     result.limitations.append(
                         "当前环境未配置模型，报告使用本地岗位对照与准备规则。"
                     )
+            telemetry.annotate(
+                mode=result.decision.synthesis_mode, evidence_count=len(result.evidence)
+            )
+            if result.decision.synthesis_mode in {"model", "fallback"}:
+                telemetry.score("model_adopted", result.decision.synthesis_mode == "model")
             return result
 
         await self.journal(
@@ -486,6 +543,7 @@ async def execute(
     }
     with tracing_context(enabled=False):
         saved = await graph.aget_state(config)
+        telemetry.annotate(checkpoint_resumed=saved.created_at is not None)
         if not saved.values.get("ready") or saved.next:
             initial = (
                 None

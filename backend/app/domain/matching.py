@@ -6,6 +6,7 @@ from app.domain.jobs import DEGREES, searchable
 DEGREE_RANK = {"associate": 1, "bachelor": 2, "master": 3, "doctorate": 4}
 DEGREE_LABELS = {"associate": "大专", "bachelor": "本科", "master": "硕士", "doctorate": "博士"}
 OPTIONAL = r"优先|加分|preferred|nice.to.have|bonus|非必须|不限"
+MULTI_COHORT = r"[0-9]{4}.*[-至到、/,].*[0-9]{4}"
 COHORT_RANGE = re.compile(
     r"((?:19|20|21)[0-9]{2})\s*(?:年|届)?\s*(?:[-—~至到])\s*((?:19|20|21)[0-9]{2})\s*届"
 )

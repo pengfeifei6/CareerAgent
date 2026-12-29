@@ -19,8 +19,14 @@ from app.api.account_dependencies import (
 from app.api.contracts import ErrorEnvelope, ResponseEnvelope, success
 from app.api.research_contracts import (
     CreateResearchRun,
+    DeleteJobChat,
+    JobChatCreate,
+    JobChatHistory,
+    JobChatSessionPage,
+    JobChatTurn,
     QuickAnswer,
     QuickQuestion,
+    ReportFeedback,
     ResearchEvent,
     ResearchReportDocument,
     ResearchRequest,
@@ -30,9 +36,10 @@ from app.api.research_contracts import (
     ResearchRuntimeOptions,
     ResearchSources,
 )
+from app.core import telemetry
 from app.domain.accounts import AccountError
 from app.domain.research import TERMINAL_STATES
-from app.services import research, research_materials
+from app.services import job_chat, research, research_materials
 from app.services.accounts import require_rate_limit
 
 router = APIRouter(
@@ -147,6 +154,21 @@ def get_report(
         )
 
 
+@router.put("/runs/{run_id}/report/feedback", dependencies=same_origin)
+def rate_report(
+    request: Request, db: Database, account: BoundAccount, run_id: UUID, body: ReportFeedback
+) -> ResponseEnvelope[ReportFeedback]:
+    owner = account.principal.user_id
+    require_rate_limit(db, "report_feedback", str(owner), 30)
+    with db.begin():
+        run = research.require_owned(db, owner, run_id, lock=True)
+        created = research_materials.rate_report(db, owner, run, body.helpful)
+        parent = run.traceparent
+    if created and parent:
+        telemetry.report_feedback(parent, body.helpful)
+    return success(request, body)
+
+
 @router.get("/runs/{run_id}/sources")
 def get_sources(
     request: Request, db: Database, account: Account, run_id: UUID
@@ -167,6 +189,67 @@ def answer(
     require_rate_limit(db, "research_answer", str(owner), 30)
     with db.begin():
         return success(request, research_materials.quick_answer(db, owner, body))
+
+
+@router.get("/chats")
+def list_job_chats(
+    request: Request,
+    db: Database,
+    account: Account,
+    job_id: UUID | None = None,
+) -> ResponseEnvelope[JobChatSessionPage]:
+    owner = account.principal.user_id
+    with db.begin():
+        return success(request, JobChatSessionPage(items=job_chat.list_sessions(db, owner, job_id)))
+
+
+@router.post("/chats", status_code=201, dependencies=same_origin)
+def create_job_chat(
+    request: Request, body: JobChatCreate, db: Database, account: BoundAccount
+) -> ResponseEnvelope[JobChatHistory]:
+    owner = account.principal.user_id
+    require_rate_limit(db, "research_chat_create", str(owner), 30)
+    with db.begin():
+        return success(request, job_chat.create_session(db, owner, body))
+
+
+@router.get("/chats/{session_id}")
+def get_job_chat(
+    request: Request,
+    db: Database,
+    account: Account,
+    session_id: UUID,
+    before: Annotated[int | None, Query(ge=1, le=100_000)] = None,
+) -> ResponseEnvelope[JobChatHistory]:
+    owner = account.principal.user_id
+    with db.begin():
+        return success(request, job_chat.get_history(db, owner, session_id, before))
+
+
+@router.post("/chats/{session_id}/turns", dependencies=same_origin)
+def send_job_chat_turn(
+    request: Request,
+    session_id: UUID,
+    body: JobChatTurn,
+    db: Database,
+    account: BoundAccount,
+) -> ResponseEnvelope[JobChatHistory]:
+    owner = account.principal.user_id
+    telemetry.annotate(workflow="job_chat", request_id=request.state.request_id)
+    with telemetry.observation("job_chat.turn"):
+        return success(
+            request, job_chat.send_turn(db, request.app.state.settings, owner, session_id, body)
+        )
+
+
+@router.delete("/chats/{session_id}", dependencies=same_origin)
+def delete_job_chat(
+    request: Request, session_id: UUID, db: Database, account: BoundAccount
+) -> ResponseEnvelope[DeleteJobChat]:
+    owner = account.principal.user_id
+    with db.begin():
+        job_chat.delete_session(db, owner, session_id)
+    return success(request, DeleteJobChat())
 
 
 def _encode(event: ResearchEvent) -> str:

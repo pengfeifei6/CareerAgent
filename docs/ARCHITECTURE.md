@@ -36,7 +36,7 @@
 | 检索排序 | 结构化过滤 + 中文词法召回 + Dense Retrieval + RRF + Reranker | 结合精确招聘资格约束、中文术语匹配和跨表达语义相关性 |
 | 异步任务与调度 | Redis + arq + Scheduler | 实现职位采集、研究执行、简历解析和消息通知的异步解耦与并发控制 |
 | 文件与证据存储 | S3 兼容对象存储 | 支持私有简历、不可变原文快照和导出文件的统一访问与生命周期管理 |
-| Agent Observability | OpenTelemetry + 结构化日志 + LangSmith（可选） | 关联 HTTP、队列、模型、工具调用与 LangGraph Run 的分布式执行轨迹 |
+| Agent Observability | OpenTelemetry + 结构化日志 + Langfuse v4（可选） | 关联 HTTP、队列、模型、工具和 LangGraph Run，详见[接入说明](LANGFUSE.md) |
 | 测试和交付 | pytest + Vitest + Playwright + GitHub Actions + Docker Compose | 构建单元、契约、端到端测试以及可复现的自动化交付流程 |
 
 **仓库规范**：`README.md` 与 `AGENTS.md` 位于仓库根目录；所有产品与技术设计文档存放于 `docs/`。`AGENTS.md` 是 Codex 的仓库级执行规则入口，引用 `docs/PRD.md`、`docs/ARCHITECTURE.md` 与后续实施规范。
@@ -694,6 +694,10 @@ data: {"run_id":"uuid","seq":17,"type":"task_progress","task_id":"analysis","mes
 
 ## 13. 多用户认证、隐私与 Agent 安全
 
+2026-12-14 已确认岗位公开：新增受控 CLI `python -m app.publish_jobs <manifest> [--apply]`，清单使用 `actor_user_id`、`approval_reference` 和 `jobs[{job_id,snapshot_id}]`。默认校验后回滚且不写对象存储，显式应用时在单一事务中创建公开副本、来源及审计。仅允许活跃管理员发布自己拥有且未屏蔽/下架的私有条目；当前快照变化拒绝整批。公开副本具有独立岗位 ID、当前快照和对象键，不复制私有旧历史；保留真实来源、解析证据、正文、首次发现及原核验时间，不将发布时间视为重新核验。原私有记录不变，重跑同一清单幂等；快照变化须重新审核。无需修改查询鉴权、现有 DTO、DDL 或运行配置。
+
+2026-12-14 游客访问（FR-01/05/06）：前端入口默认 `/jobs`，公开岗位列表与详情继续使用既有匿名读取接口和服务端可见性过滤，不扩大成员共享或私人导入的可见范围。路由保留 `requiresAuth` 标记，导航前恢复会话；AppShell 对无会话的私有路由显示登录引导，不挂载页面组件。岗位页展示非阻塞登录提示；登录使用 `next` 保留内部目标路径、查询参数与锚点，并沿用 AuthPage 的路由白名单校验。会话失效后卸载私有页面。此变更无后端接口、数据迁移或环境配置变更，服务端鉴权及所有权规则继续生效。
+
 ### 13.1 身份与访问控制
 
 - 先验证邮箱，再设置密码。密码使用 Argon2id。验证与重置令牌分别在 24 小时、30 分钟后过期，使用后失效。数据库保存令牌摘要，并对邮件请求和登录实施频率限制。
@@ -748,6 +752,10 @@ PDF 简历增强使用独立的默认 30 秒模型请求窗口及最多 4,200 �
 ## 15. 观测、运营与质量门禁
 
 ### 15.1 必需日志/指标
+
+研究投递与后台维护独立调度。`RESEARCH_DISPATCH_INTERVAL_SECONDS` 默认 0.5 秒，控制 Outbox 到 Redis 的轮询。原 `RESEARCH_SCHEDULER_INTERVAL_SECONDS` 继续控制恢复、通知和账户数据维护的周期。数据库事务、Outbox 幂等和 Worker 领取令牌保持原约束。
+
+受信通用 OTLP 通道与 Langfuse 导出通道独立。Langfuse 使用有界批处理和单独的服务端认证，从白名单重建 Span，只发送 AI 相关链路。技术指标允许丢失。研究恢复、SSE 和费用核算以站内数据为准。生产提示词由 Git 发布，CLI 可同步版本、创建看板和合成评测集，不从远程控制业务权限、工具或预算。
 
 - REST：请求量、错误率、P50/P95 延迟、数据库慢查询、缓存命中率。
 - Queue：排队时长、积压、重试、失败与死信记录、Worker 心跳。

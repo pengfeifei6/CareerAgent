@@ -15,8 +15,9 @@ from app.api.research_contracts import (
     SnapshotRef,
     WebResearchSource,
 )
+from app.core import telemetry
 from app.core.config import Settings
-from app.domain.research import ModelFailure, ResearchFailure
+from app.domain.research import ModelFailure, ModelReservationDenied, ResearchFailure
 from app.domain.research_skills import RESEARCH_SKILL_PATTERNS
 from app.integrations.llm_gateway import ModelToolCall, ToolTurn
 from app.services import research
@@ -52,8 +53,8 @@ class Delegation(Arguments):
 
 class Publish(Arguments):
     recipient: Recipient
-    summary: str = Field(min_length=1, max_length=500)
-    evidence_ids: list[Annotated[str, Field(max_length=100)]] = Field(max_length=8)
+    summary: str = Field(min_length=1, max_length=220)
+    evidence_ids: list[Annotated[str, Field(max_length=100)]] = Field(max_length=4)
 
 
 class Search(Arguments):
@@ -100,7 +101,12 @@ def as_json(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def tool_specs(names: list[str]) -> list[dict]:
+def tool_specs(
+    names: list[str],
+    keyword_indices: list[int] | None = None,
+    citations: set[str] | None = None,
+    recipients: set[str] | None = None,
+) -> list[dict]:
     schemas = {
         "send_message": Publish,
         "web_search": Search,
@@ -117,7 +123,7 @@ def tool_specs(names: list[str]) -> list[dict]:
         "web_search": "选用 public_queries 中的公开检索词。",
         "web_fetch": "抓取本次在线检索实际返回的 URL。",
     }
-    return [
+    specs = [
         {
             "type": "function",
             "function": {
@@ -128,6 +134,28 @@ def tool_specs(names: list[str]) -> list[dict]:
         }
         for name in names
     ]
+    if keyword_indices is not None:
+        for spec in specs:
+            function = spec["function"]
+            if function["name"] == "job_search":
+                function["parameters"]["properties"]["keyword_index"] = {
+                    "type": "integer",
+                    "enum": keyword_indices,
+                    "default": 0,
+                }
+    for spec in specs:
+        function = spec["function"]
+        if function["name"] == "send_message":
+            properties = function["parameters"]["properties"]
+            if citations is not None:
+                IDs = properties["evidence_ids"]
+                if citations:
+                    IDs["items"] = {"type": "string", "enum": sorted(citations)}
+                else:
+                    IDs["maxItems"] = 0
+            if recipients is not None:
+                properties["recipient"]["enum"] = sorted(recipients)
+    return specs
 
 
 class ResearchTeam:
@@ -137,6 +165,7 @@ class ResearchTeam:
         self.completed: set[str] = set()
         self.refs: list[SnapshotRef] = []
         self.sample_index = 0
+        self.searched_indices: set[int] = set()
         self.evidence: dict[str, str] = {}
         self.online: dict[str, WebResearchSource] = {}
         self.result = TeamResult()
@@ -150,7 +179,21 @@ class ResearchTeam:
 
     async def record(self, key, schema, action, message):
         return await self.flow.journal(
-            key, "analysis", schema, action, message, lambda _: (message, None)
+            key,
+            "analysis",
+            schema,
+            action,
+            message,
+            lambda result: (
+                "检索参数超出授权范围，已返回合法索引供 Agent 纠正。"
+                if isinstance(result, ToolReceipt)
+                and result.observation.get("error") == "TEAM_QUERY_DENIED"
+                else "消息引用或接收者无效，已返回允许范围供 Agent 纠正。"
+                if isinstance(result, ToolReceipt)
+                and result.observation.get("error") == "TEAM_INVALID_MESSAGE"
+                else message,
+                None,
+            ),
         )
 
     def public_queries(self) -> list[str]:
@@ -180,12 +223,22 @@ class ResearchTeam:
         ) or ["软件工程师 岗位要求"]
 
     def ready_roles(self) -> set[str]:
-        ready = {"discovery"}
+        ready = set()
+        if "discovery" not in self.completed or set(self.keyword_indices()) - self.searched_indices:
+            ready.add("discovery")
         if "discovery" in self.completed:
             ready |= self.required & {"analysis", "matching"}
         if "analysis" in self.completed:
             ready.add("observer")
         return ready
+
+    def keyword_indices(self) -> list[int]:
+        return [
+            index
+            for index in range(len(self.scope.keywords))
+            if index <= self.flow.settings.research_max_replans
+            and (not self.flow.request.job_ids or index == 0)
+        ]
 
     def context(self, role: str) -> dict:
         messages = [
@@ -200,13 +253,17 @@ class ResearchTeam:
             "allowed_roles": sorted(self.ready_roles()),
             "parallelism": self.flow.settings.research_task_parallelism,
             "sample_index": self.sample_index,
+            "searched_keyword_indices": sorted(self.searched_indices),
+            "pending_roles": sorted(self.required - self.completed),
             "allowed_keyword_indices": [
                 {"index": index, "keyword": keyword}
                 for index, keyword in enumerate(self.scope.keywords)
-                if index <= self.flow.settings.research_max_replans
+                if index in self.keyword_indices()
             ],
-            "messages": messages[-8:],
-            "evidence": [{"id": key, "excerpt": val} for key, val in self.evidence.items()][:8],
+            "messages": messages[-4:],
+            "evidence": [{"id": key, "excerpt": val[:160]} for key, val in self.evidence.items()][
+                :4
+            ],
             "web_sources": [
                 {"id": s.id, "url": s.url, "excerpt": s.excerpt[:160]}
                 for s in list(self.online.values())[-4:]
@@ -229,16 +286,39 @@ class ResearchTeam:
             )
 
         result = await self.record(key, Delegation, decide, "主管分配本轮研究任务。")
-        roles = {a.role for a in result.assignments}
-        if (
-            not roles <= self.ready_roles()
-            or len(roles) != len(result.assignments)
-            or len(roles) > self.flow.settings.research_task_parallelism
-            or "discovery" in roles
-            and len(roles) > 1
-        ):
+        return self.schedule(result)
+
+    def schedule(self, proposed: Delegation) -> Delegation:
+        """Apply dependencies and concurrency limits before any role can execute."""
+        if not proposed.assignments:
+            return proposed
+        if any(assignment.role not in self.required for assignment in proposed.assignments):
             raise ModelFailure("TEAM_INVALID_DELEGATION")
-        return result
+        ready = self.ready_roles()
+        pending = ready - self.completed
+        chosen = {}
+        for assignment in proposed.assignments:
+            if assignment.role in ready:
+                chosen.setdefault(assignment.role, assignment)
+        if "discovery" in chosen or "discovery" in pending:
+            # A new sample may invalidate all prior analysis. Run its writer alone.
+            batch = [
+                chosen.get("discovery") or Assignment(role="discovery", goal="检索授权岗位快照")
+            ]
+        else:
+            # Prefer unfinished work, then fill unused capacity with dependency-ready roles.
+            for role in ("analysis", "matching", "observer"):
+                if role in pending and role not in chosen:
+                    chosen[role] = Assignment(role=role, goal="完成本次授权范围内的职责并汇报结果")
+            ordered = sorted(chosen.values(), key=lambda assignment: assignment.role not in pending)
+            batch = ordered[: self.flow.settings.research_task_parallelism]
+        scheduled = Delegation(assignments=batch)
+        if scheduled != proposed:
+            telemetry.annotate(outcome="delegation_adjusted")
+            note = "主管任务分配已按岗位快照依赖与并行限制安全调整。"
+            if note not in self.collaboration.limitations:
+                self.collaboration.limitations.append(note)
+        return scheduled
 
     async def domain(self, role: Role, keyword_index: int | None = None) -> ToolReceipt:
         index = self.sample_index if keyword_index is None else keyword_index
@@ -248,7 +328,8 @@ class ResearchTeam:
             )
             state = await self.flow.observe({"round": index, "ready": False, "followup": False})
             return ToolReceipt(
-                observation={"verified": True, "followup": state["followup"]}, completed=True
+                observation={"verified": True, "followup": state["followup"]},
+                completed=not state["followup"],
             )
         result = await self.flow.domain_result(role, index, self.scope)
         if isinstance(result, PinnedJobs):
@@ -260,8 +341,8 @@ class ResearchTeam:
             )
         if isinstance(result, materials.EvidenceAnalysis):
             rows = [
-                {"id": str(e.id), "field": e.field, "excerpt": e.excerpt[:240]}
-                for e in result.evidence[:10]
+                {"id": str(e.id), "field": e.field, "excerpt": e.excerpt[:160]}
+                for e in result.evidence[:4]
             ]
             return ToolReceipt(observation={"evidence": rows}, completed=bool(rows))
         return ToolReceipt(observation={"local_matching": "completed"}, completed=True)
@@ -310,12 +391,7 @@ class ResearchTeam:
         if call.name == DOMAIN_TOOLS[role]:
             if role == "discovery":
                 query = JobSearch.model_validate(call.arguments)
-                if (
-                    query.keyword_index >= len(self.scope.keywords)
-                    or query.keyword_index > self.flow.settings.research_max_replans
-                    or self.flow.request.job_ids
-                    and query.keyword_index != 0
-                ):
+                if query.keyword_index not in self.keyword_indices():
                     raise ModelFailure("TEAM_QUERY_DENIED")
                 return await self.domain(role, query.keyword_index)
             Arguments.model_validate(call.arguments)
@@ -339,6 +415,10 @@ class ResearchTeam:
         return ToolReceipt(observation={"finished": True})
 
     async def specialist(self, round_id: int, assignment: Assignment) -> list[ToolReceipt]:
+        with telemetry.observation("research.agent", agent_role=assignment.role, round=round_id):
+            return await self._specialist(round_id, assignment)
+
+    async def _specialist(self, round_id: int, assignment: Assignment) -> list[ToolReceipt]:
         role = assignment.role
         ctx = self.context(role)
         names = [DOMAIN_TOOLS[role], "send_message", "finish_task"]
@@ -358,13 +438,20 @@ class ResearchTeam:
         citations = {row["id"] for row in [*ctx["evidence"], *ctx["web_sources"]]}
         urls = {row["url"] for row in ctx["web_sources"]}
         receipts = []
+        denied_calls: dict[str, int] = {}
         for step in range(self.flow.settings.research_agent_max_steps):
             key = f"tm_{round_id}_{role}_{step}"
 
             async def decide(key=key) -> ToolTurn:
                 await self.flow.check_team_sources(self.refs)
                 return await self.flow.gateway.tool_turn(
-                    self.flow.claim, key, "decide", messages=messages, tools=tool_specs(names)
+                    self.flow.claim,
+                    key,
+                    "decide",
+                    messages=messages,
+                    tools=tool_specs(
+                        names, self.keyword_indices(), citations, self.required | {"supervisor"}
+                    ),
                 )
 
             turn = await self.record(key, ToolTurn, decide, f"{role} 选择研究工具。")
@@ -374,13 +461,60 @@ class ResearchTeam:
             finished = False
             for index, call in enumerate(turn.calls):
 
-                async def execute_call(call=call) -> ToolReceipt:
-                    return await self.dispatch(role, call, names, citations, urls)
+                async def execute_call(call=call, step=step) -> ToolReceipt:
+                    # Domain tools emit their own span at the point of execution.
+                    if call.name == "job_search" and role == "discovery":
+                        try:
+                            return await self.dispatch(role, call, names, citations, urls)
+                        except (ModelFailure, ValidationError) as exc:
+                            if isinstance(exc, ModelFailure) and exc.code != "TEAM_QUERY_DENIED":
+                                raise
+                            # Persist the safe rejection so replay never repeats a rejected call.
+                            telemetry.failure("TEAM_QUERY_DENIED")
+                            return ToolReceipt(
+                                observation={
+                                    "error": "TEAM_QUERY_DENIED",
+                                    "allowed_keyword_indices": self.keyword_indices(),
+                                },
+                            )
+                    if call.name == DOMAIN_TOOLS[role] and role != "observer":
+                        return await self.dispatch(role, call, names, citations, urls)
+                    with telemetry.observation(
+                        "research.tool",
+                        step=step,
+                        tool_name=call.name if call.name in names else "denied",
+                    ):
+                        try:
+                            receipt = await self.dispatch(role, call, names, citations, urls)
+                        except (ModelFailure, ValidationError) as exc:
+                            if call.name != "send_message" or (
+                                isinstance(exc, ModelFailure) and exc.code != "TEAM_INVALID_MESSAGE"
+                            ):
+                                raise
+                            telemetry.failure("TEAM_INVALID_MESSAGE")
+                            return ToolReceipt(
+                                observation={
+                                    "error": "TEAM_INVALID_MESSAGE",
+                                    "allowed_evidence_ids": sorted(citations),
+                                    "allowed_recipients": sorted(self.required | {"supervisor"}),
+                                }
+                            )
+                        if receipt.observation.get("error") == "web_unavailable":
+                            telemetry.failure("MCP_UNAVAILABLE")
+                        return receipt
 
                 receipt = await self.record(
                     f"{key}_t{index}", ToolReceipt, execute_call, f"{role} 执行受控工具。"
                 )
                 receipts.append(receipt)
+                code = receipt.observation.get("error")
+                if code in {"TEAM_QUERY_DENIED", "TEAM_INVALID_MESSAGE"}:
+                    denied_calls[code] = denied_calls.get(code, 0) + 1
+                    if (
+                        denied_calls[code] > 1
+                        or step + 1 >= self.flow.settings.research_agent_max_steps
+                    ):
+                        raise ModelFailure(code)
                 citations.update(e["id"] for e in receipt.observation.get("evidence", []))
                 citations.update(s.id for s in receipt.sources)
                 urls.update(s.url for s in receipt.sources)
@@ -392,18 +526,37 @@ class ResearchTeam:
                     }
                 )
                 finished |= call.name == "finish_task"
-            if finished:
+            # Give one correction within the existing step budget even if finish_task
+            # was submitted in the same turn as a denied query.
+            rejected = any(
+                r.observation.get("error") in {"TEAM_QUERY_DENIED", "TEAM_INVALID_MESSAGE"}
+                for r in receipts[-len(turn.calls) :]
+            )
+            completed = any(r.completed for r in receipts)
+            reported = any(
+                r.message
+                and (
+                    role != "observer"
+                    or (r.message.recipient == "supervisor" and r.message.evidence_ids)
+                )
+                for r in receipts
+            )
+            if not rejected and (finished or (completed and reported)):
                 break
         return receipts
 
     def absorb(self, role: Role, receipts: list[ToolReceipt]) -> None:
         for receipt in receipts:
+            if receipt.sample_index is not None:
+                self.searched_indices.add(receipt.sample_index)
             if receipt.sample_index is not None and receipt.sample_index != self.sample_index:
                 self.sample_index = receipt.sample_index
                 self.result.sample_index = receipt.sample_index
                 self.completed.clear()
                 self.evidence.clear()
                 self.refs = []
+            if role == "observer" and receipt.observation.get("followup") is True:
+                self.completed.discard(role)
             if receipt.completed:
                 self.completed.add(role)
             if receipt.refs:
@@ -424,7 +577,10 @@ class ResearchTeam:
         try:
             for round_id in range(1, self.flow.settings.research_team_max_rounds + 1):
                 self.collaboration.rounds = round_id
-                decision = await self.delegate(round_id)
+                with telemetry.observation(
+                    "research.agent", agent_role="supervisor", round=round_id
+                ):
+                    decision = await self.delegate(round_id)
                 if not decision.assignments:
                     break
                 batch = await asyncio.gather(
@@ -437,6 +593,7 @@ class ResearchTeam:
                         not isinstance(res, (ValidationError, ModelFailure))
                         or isinstance(res, ModelFailure)
                         and res.code in BUDGET_ERRORS
+                        and not isinstance(res, ModelReservationDenied)
                     ):
                         raise res
                 for assignment, res in zip(decision.assignments, batch, strict=True):
@@ -449,33 +606,38 @@ class ResearchTeam:
                     and set(m.evidence_ids) <= (self.evidence.keys() | self.online.keys())
                     for m in self.collaboration.messages
                 ):
-                    requests = [
-                        r.message
-                        for res in batch
-                        for r in res
-                        if r.message and r.message.recipient != "supervisor"
-                    ]
-                    if not requests:
-                        self.collaboration.mode = "autonomous"
-                        break
+                    # Peer notifications are not unresolved evidence gaps. The observer's
+                    # verified followup decision gates completion through self.completed.
+                    self.collaboration.mode = "autonomous"
+                    break
             if self.collaboration.mode != "autonomous":
                 self.collaboration.limitations.append(
                     "团队在调度上限内未完成证据核查或协作结论，已由本地流程完成研究。"
                 )
         except (ModelFailure, ValidationError) as exc:
-            if isinstance(exc, ModelFailure) and exc.code in BUDGET_ERRORS:
+            if (
+                isinstance(exc, ModelFailure)
+                and exc.code in BUDGET_ERRORS
+                and not isinstance(exc, ModelReservationDenied)
+            ):
                 raise
             if isinstance(exc, ResearchFailure):
                 raise
+            telemetry.annotate(
+                error_code=exc.code if isinstance(exc, ModelFailure) else "TEAM_INVALID_OUTPUT"
+            )
             interrupted = isinstance(exc, ModelFailure) and exc.code in {
                 "MODEL_CALL_ALREADY_RECORDED",
                 "MODEL_RESPONSE_UNAVAILABLE",
                 "MODEL_TIMEOUT",
             }
             self.collaboration.limitations.append(
-                "模型响应中断、无法恢复，已采用本地研究。"
+                "自主团队模型预算不足，已保留预算并采用本地研究。"
+                if isinstance(exc, ModelReservationDenied)
+                else "模型响应中断、无法恢复，已采用本地研究。"
                 if interrupted
                 else "团队模型不可用或请求未通过权限、参数或引用校验，已采用本地研究。"
             )
+        telemetry.annotate(mode=self.collaboration.mode, rounds=self.collaboration.rounds)
         self.result.web_sources = list(self.online.values())
         return self.result

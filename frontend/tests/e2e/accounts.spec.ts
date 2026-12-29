@@ -8,6 +8,7 @@ test('invitation unlocks username registration, return path and durable private 
   const username = '用户_' + randomUUID().replaceAll('-', '').slice(0, 20)
   const password = 'local-browser-test-password'
   await page.goto('/learn')
+  await page.getByRole('link', { name: '立即登录' }).click()
   await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('next') === '/learn')
   await page.getByRole('link', { name: '注册账户' }).click()
   await expect(page.getByLabel('用户名', { exact: true })).toHaveCount(0)
@@ -41,7 +42,8 @@ test('invitation unlocks username registration, return path and durable private 
   await expect(page.getByText(username, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '退出登录' }).click()
   await page.goto('/applications')
-  await expect(page).toHaveURL(url => url.pathname === '/login' && url.searchParams.get('next') === '/applications')
+  await expect(page).toHaveURL(/\/applications$/)
+  await expect(page.getByRole('link', { name: '立即登录' })).toBeVisible()
 })
 
 test('a shared browser session switches username profiles and preserves untouched lists', async ({ page, request }) => {

@@ -47,5 +47,12 @@ class ModelFailure(Exception):
         self.code = code
 
 
+class ModelReservationDenied(ModelFailure):
+    """The provider has received no request for this attempt."""
+
+    def __init__(self) -> None:
+        super().__init__("MODEL_BUDGET_EXCEEDED")
+
+
 class ResearchFailure(ModelFailure):
     pass

@@ -105,6 +105,7 @@ class ResearchReport(Base):
     title: Mapped[str] = mapped_column(Text)
     summary: Mapped[str] = mapped_column(Text)
     report_body: Mapped[dict] = mapped_column(JSONB)
+    helpful: Mapped[bool | None]
     snapshot_ids: Mapped[list[str]] = mapped_column(JSONB)
     profile_version: Mapped[int | None]
     model_id: Mapped[str | None] = mapped_column(Text)
@@ -206,3 +207,40 @@ class EnqueueOutbox(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     last_error: Mapped[str | None] = mapped_column(String(64))
     dispatch_token: Mapped[UUID | None]
+
+
+class JobChatSession(Base):
+    __tablename__ = "job_chat_sessions"
+    __table_args__ = (
+        Index("ix_job_chat_session_owner_updated", "user_id", "updated_at"),
+        Index("ix_job_chat_session_owner_job", "user_id", "job_id", "updated_at"),
+    )
+
+    id: Mapped[UUID] = mapped_column(primary_key=True, default=uuid4)
+    user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    job_id: Mapped[UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"))
+    snapshot_id: Mapped[UUID | None]
+    title: Mapped[str] = mapped_column(String(120), server_default="")
+    include_profile: Mapped[bool] = mapped_column(server_default=text("false"))
+    allow_external_model: Mapped[bool] = mapped_column(server_default=text("false"))
+    last_seq: Mapped[int] = mapped_column(server_default=text("0"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class JobChatMessage(Base):
+    __tablename__ = "job_chat_messages"
+
+    session_id: Mapped[UUID] = mapped_column(
+        ForeignKey("job_chat_sessions.id", ondelete="CASCADE"), primary_key=True
+    )
+    seq: Mapped[int] = mapped_column(primary_key=True)
+    role: Mapped[str] = mapped_column(String(12))
+    content: Mapped[str] = mapped_column(Text)
+    mode: Mapped[str] = mapped_column(String(16), server_default="local")
+    citation_evidence_ids: Mapped[list[str]] = mapped_column(
+        JSONB, server_default=text("'[]'::jsonb")
+    )
+    limitations: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    model_id: Mapped[str | None] = mapped_column(String(120))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

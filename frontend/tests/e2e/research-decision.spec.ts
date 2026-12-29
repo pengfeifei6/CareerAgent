@@ -21,6 +21,7 @@ for (const mode of ['profile', 'comparison', 'legacy'] as const) {
       evidence: [{ id: cite, job_id: job, snapshot_id: snapshot, field: 'requirements', excerpt: '熟悉Python服务开发与Redis缓存设计。' }],
       findings: [{ key: 'source', kind: 'source_fact', text: 'JD 原文：熟悉Python服务开发与Redis缓存设计。', evidence_ids: [cite] }],
       skills: [{ skill: 'Redis', job_count: 1, company_count: 1, evidence_ids: [cite] }], matches: [], limitations: ['结论仅覆盖本次样本。'],
+      agent_collaboration: mode === 'profile' ? { mode: 'fallback', rounds: 1, messages: [], limitations: [] } : undefined,
       decision: mode === 'legacy' ? null : {
         version: 'decision-v2', focus: 'career_report', profile_used: profile, summary: profile ? '先补充Redis的工程证据，再准备投递。' : '未使用有效个人档案，仅提供岗位对比。',
         synthesis_mode: 'local', narrative: null,
@@ -43,8 +44,17 @@ for (const mode of ['profile', 'comparison', 'legacy'] as const) {
     await page.route('**/api/v1/research/runs', route => route.fulfill({ json: envelope({ items: [run] }) }))
     await page.route(`**${path}/sources`, route => route.fulfill({ json: envelope({ items: report.sources }) }))
     await page.route(`**${path}/report`, route => route.fulfill({ json: envelope(report) }))
+    await page.route(`**${path}/report/feedback`, route => {
+      expect(route.request().method()).toBe('PUT')
+      expect(route.request().headers()['x-csrf-token']).toBe('decision-session')
+      expect(route.request().postDataJSON()).toEqual({ helpful: true })
+      return route.fulfill({ json: envelope({ helpful: true }) })
+    })
     await page.goto(`/research?run=${runId}`)
     await expect(page.getByRole('heading', { name: '求职决策报告' })).toBeVisible()
+    if (profile) await expect(page.getByRole('button', { name: /分析与匹配/ })).toContainText('降级完成')
+    await page.getByRole('button', { name: '有帮助', exact: true }).click({ timeout: 5000 })
+    await expect(page.getByText('已评价为有帮助')).toBeVisible()
     if (mode === 'legacy') {
       await expect(page.getByRole('heading', { name: '岗位条件与职责' })).toBeVisible()
       await expect(page.getByRole('heading', { name: '先看结论' })).toHaveCount(0)

@@ -4,7 +4,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import Float, Numeric, case, cast, func, literal, or_, select
+from sqlalchemy import (
+    Float,
+    Integer,
+    Numeric,
+    case,
+    cast,
+    column,
+    func,
+    literal,
+    or_,
+    select,
+    values,
+)
 from sqlalchemy.orm import Session
 
 from app.api.job_contracts import RecommendationDimension, RecommendationScore
@@ -87,14 +99,6 @@ def scored_jobs(db: Session, owner: UUID | None, candidates, at: datetime) -> Re
         ),
         else_=None,
     )
-    quality_weight = sum(
-        case((v.is_not(None), w), else_=0) for v, w in ((source, 25), (salary, 20), (freshness, 15))
-    )
-    quality = (
-        func.coalesce(source, 0) * 25
-        + func.coalesce(salary, 0) * 20
-        + func.coalesce(freshness, 0) * 15
-    ) / func.nullif(quality_weight, 0)
     signals = []
     if personalized:
         if profile.skills_in_matching:
@@ -108,13 +112,16 @@ def scored_jobs(db: Session, owner: UUID | None, candidates, at: datetime) -> Re
                     .alias("job_terms")
                 )
                 normalized = func.lower(terms.c.value)
-                overlap = (
-                    select(func.count())
+                # Compute skill overlap once per candidate via LATERAL instead of
+                # repeating a correlated scalar subquery across SELECT and ORDER BY.
+                skill_overlap = (
+                    select(func.count().label("overlap"))
                     .select_from(terms)
                     .where(normalized.in_(sorted(skills)))
-                    .correlate(Job)
-                    .scalar_subquery()
+                    .lateral("skill_overlap")
                 )
+                candidates = candidates.join_from(Job, skill_overlap, literal(True), isouter=True)
+                overlap = skill_overlap.c.overlap
                 size = func.jsonb_array_length(Job.skills)
                 signals.append(
                     case(
@@ -161,37 +168,82 @@ def scored_jobs(db: Session, owner: UUID | None, candidates, at: datetime) -> Re
                     else_=0.0,
                 )
             )
-    content = literal(None, Float)
+    parts_cols = [
+        source.label("source"),
+        salary.label("salary"),
+        freshness.label("freshness"),
+    ]
+    for index, signal in enumerate(signals):
+        parts_cols.append(signal.label(f"sig_{index}"))
+    single_row = values(column("v", Integer)).data([(1,)]).alias("_row")
+    parts = select(*parts_cols).select_from(single_row).lateral("rec_parts")
+    candidates = candidates.join_from(Job, parts, literal(True), isouter=True)
+
+    quality_weight = sum(
+        case((v.is_not(None), w), else_=0)
+        for v, w in ((parts.c.source, 25), (parts.c.salary, 20), (parts.c.freshness, 15))
+    )
+    quality = (
+        func.coalesce(parts.c.source, 0) * 25
+        + func.coalesce(parts.c.salary, 0) * 20
+        + func.coalesce(parts.c.freshness, 0) * 15
+    ) / func.nullif(quality_weight, 0)
+
+    content = cast(literal(None), Float)
     if signals:
-        content = sum(func.coalesce(s, 0) for s in signals) / func.nullif(
-            sum(case((s.is_not(None), 1), else_=0) for s in signals), 0
+        sig_cols = [parts.c[f"sig_{index}"] for index in range(len(signals))]
+        content = sum(func.coalesce(s, 0) for s in sig_cols) / func.nullif(
+            sum(case((s.is_not(None), 1), else_=0) for s in sig_cols), 0
         )
-    collaborative = literal(None, Float)
+
+    collaborative = cast(literal(None), Float)
     if personalized and profile.collaborative_recommendations and owner:
         cf = itemcf_scores(owner, at)
         candidates = candidates.join_from(Job, cf, cf.c.job_id == Job.id, isouter=True)
         collaborative = cf.c.prediction * 100
+
+    dims = (
+        select(
+            content.label("content"),
+            collaborative.label("cf"),
+            quality.label("quality"),
+        )
+        .select_from(single_row)
+        .lateral("rec_dims")
+    )
+    candidates = candidates.join_from(Job, dims, literal(True), isouter=True)
+
     weight = sum(
         case((s.is_not(None), w), else_=0)
-        for s, w in ((content, 60), (collaborative, 30), (quality, 10))
+        for s, w in ((dims.c.content, 60), (dims.c.cf, 30), (dims.c.quality, 10))
     )
     total = (
-        func.coalesce(content, 0) * 60
-        + func.coalesce(collaborative, 0) * 30
-        + func.coalesce(quality, 0) * 10
+        func.coalesce(dims.c.content, 0) * 60
+        + func.coalesce(dims.c.cf, 0) * 30
+        + func.coalesce(dims.c.quality, 0) * 10
     ) / func.nullif(weight, 0)
     # Sort the same rounded score that is returned to the user. Hard conflicts
     # remain a distinct primary eligibility constraint and are explained separately.
-    rounded = func.round(cast(total, Numeric), 1)
+    summary = (
+        select(
+            func.round(cast(total, Numeric), 1).label("score"),
+            weight.label("weight"),
+        )
+        .select_from(single_row)
+        .lateral("rec_summary")
+    )
+    candidates = candidates.join_from(Job, summary, literal(True), isouter=True)
     statement = candidates.add_columns(
-        rounded.label("rec_score"),
-        content.label("rec_content"),
-        collaborative.label("rec_cf"),
-        quality.label("rec_quality"),
-        weight.label("rec_weight"),
+        summary.c.score.label("rec_score"),
+        dims.c.content.label("rec_content"),
+        dims.c.cf.label("rec_cf"),
+        dims.c.quality.label("rec_quality"),
+        summary.c.weight.label("rec_weight"),
     )
     conflict = ranking_hard_conflict(profile) if personalized else None
-    order = ((conflict.asc(),) if conflict is not None else ()) + (rounded.desc().nulls_last(),)
+    order = ((conflict.asc(),) if conflict is not None else ()) + (
+        summary.c.score.desc().nulls_last(),
+    )
     return RecommendationQuery(statement, order, personalized)
 
 

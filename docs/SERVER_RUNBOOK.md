@@ -1,5 +1,11 @@
 # CareerAgent 服务器部署操作手册
 
+## 审核清单发布已有岗位（2026-12-14）
+
+在具有目标数据库和私有对象存储配置的 backend 工作目录运行 `uv run --locked python -m app.publish_jobs <manifest.json>`，仅校验并回滚；核对结果后使用相同命令加 `--apply` 发布。清单结构为 `{"actor_user_id":"管理员 UUID","approval_reference":"本批公开授权依据","jobs":[{"job_id":"私有岗位 UUID","snapshot_id":"已审核当前快照 UUID"}]}`。必须保存公开授权依据、发布清单和执行前数据库备份，不得用动态全库选择替代已审核清单。授权仅针对清单中的当前版本；个人后续导入不自动公开。
+
+命令创建独立公开岗位、当前快照、对象文件和审计，保留原私有记录与历史。不修改原核验时间、不重新抓取招聘网站。同清单重复执行返回新增 0 条；原岗位快照变化须重新审核，已有公开副本不会被新私有文本覆盖。数据库失败回滚整批；对象键为确定性 UUID，失败后重跑复用相同键，无引用对象按既有策略清理。无需迁移或重启 API；服务器须先具备该 CLI 代码，本轮仅已对本地数据库执行。
+
 更新：2026-12-02。本文件记录可重复执行的部署流程；历史发布和资源说明见 [SERVER_DEPLOYMENT.md](SERVER_DEPLOYMENT.md)。不保存 SSH 密码、管理员密码或 API Key。
 
 ## 服务器与运行位置
@@ -102,3 +108,11 @@ sudo nginx -t
 2026-12-04未知类别清理：先发布匹配源码，然后使用env-run.py执行该release下的`infra/server/purge_unconfirmed_jobs.py --plan /tmp/careeragent-campus-plan.json --manifest /var/lib/careeragent/unconfirmed-cleanup-20261204.json`。脚本要求root，先备份、持锁和暂停原活动服务；完成或失败均恢复原服务。清单含审核摘要、操作ID、提交结果、对象进度，权限0600；失败重跑相同命令，不能删除清单后直接重做。必要用户引用保留删除存根，原文不再存在；备份仍按30份保留，恢复旧备份须重放本清理。新采集批次只通过带RecruitmentContext的官方CLI导入。运行配置、迁移和依赖无变化。
 
 发布后的版本、备份与真实烟测结果记入 [ACCEPTANCE.md](ACCEPTANCE.md)，以实际执行结果为准。
+
+## 可选 Langfuse 发布
+
+研究执行性能参数可通过发布脚本 `--research-parallelism 2` 设置同一 Run 内的并行任务数，原环境与 release 一并备份。Worker 同时执行的 Run 数量仍由 `RESEARCH_WORKER_CONCURRENCY` 控制。
+
+发布脚本支持 `--langfuse-config`，接收仅含五个 Langfuse 环境变量的私有 JSON 文件。该文件须通过受保护的 SSH 传输，权限为 0600。发布脚本在原配置备份后合并这些变量并验证设置，失败时恢复原 release 和配置。发布后执行 `sudo /opt/careeragent/venv/bin/python /opt/careeragent/env-run.py -m app.langfuse_ops check` 验证服务器真实 Trace 收录。
+
+迁移到 `0016_report_helpfulness`。按 [接入与验收](LANGFUSE.md) 在私有环境准备 `LANGFUSE_BASE_URL`、`LANGFUSE_PROJECT_ID`、`LANGFUSE_SECRET_KEY`，保持 `LANGFUSE_ENABLED=false` 完成合成检查与初始化。使用 systemd 时在已有 API、Scheduler 和研究 Worker 私有环境注入变量。开启后重启三项服务，若上报异常先关闭导出再重启。不要写入前端和 MCP 服务配置。

@@ -8,6 +8,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from app.core import telemetry
 from app.core.config import Settings
 from app.db.research import ResearchRun, ResearchTask
 from app.db.resumes import Resume
@@ -155,7 +156,10 @@ async def execute(
         max_output_tokens=4200,
     )
     safe, discarded = grounded_enrichment(value, text)
-    if not any(safe.model_dump(exclude_none=True).values()):
+    telemetry.annotate(discarded_fields=len(discarded))
+    has_grounding = any(safe.model_dump(exclude_none=True).values())
+    telemetry.score("grounded_fields", has_grounding and not discarded)
+    if not has_grounding:
         raise ModelFailure("RESUME_UNGROUNDED_OUTPUT")
     await database(store, settings, claim, safe, discarded)
     return None, settings.llm_model_id

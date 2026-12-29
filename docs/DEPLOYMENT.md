@@ -88,3 +88,7 @@ uv run --locked python -m app.object_backup backup /protected/backup/objects
 ## 回滚
 
 先保全故障版本的数据库和对象。回滚到兼容的上一版本部署定义及镜像，重启 API、Web、Scheduler 和 Worker，再检查就绪、邮箱入口、研究恢复和私有数据权限。迁移需回退时先在独立恢复环境验证兼容性。执行阶段 09 的数据库回退会移除运营审计与删除回执表，存在未完成删除请求时迁移会拒绝回退。发生数据不兼容时，恢复经过验证的成对备份，并执行上述删除重放与复核。
+
+## Langfuse 与报告评价
+
+先执行 `alembic upgrade head`（新增 `0016_report_helpfulness`），再发布 API 和前端。Langfuse 默认关闭，按 [配置和验收说明](LANGFUSE.md) 为 API、Scheduler 和研究 Worker 统一设置服务端变量。使用托管项目无需增加本机数据库、容器、端口或前端密钥。
